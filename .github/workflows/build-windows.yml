@@ -21,7 +21,7 @@ jobs:
       - name: Install Python dependencies & PyInstaller
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements-phase1.txt fastapi uvicorn pydantic httpx scikit-learn pandas numpy joblib pyinstaller
+          pip install -r requirements-phase1.txt fastapi uvicorn pydantic httpx httpx2 scikit-learn pandas numpy joblib pyinstaller
 
       - name: Run automated test suite
         run: python -m unittest discover -s tests -v
