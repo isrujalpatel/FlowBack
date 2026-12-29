@@ -13,6 +13,7 @@ from agent.privacy import sanitize_window_title
 from agent.recovery import _is_safe_http_url, RecoveryManager
 from agent.snapshots import SnapshotManager
 from agent.sqlite_store import SQLiteActivityStore
+from agent.sync_queue import make_http_sync_sender, OfflineSyncQueue
 from backend.config import LocalAPIConfig
 
 
@@ -42,6 +43,15 @@ class BrowserTabItem(BaseModel):
 class BrowserTabsSyncPayload(BaseModel):
     browser: str = Field(default="chrome", pattern="^(chrome|edge)$")
     tabs: List[BrowserTabItem] = Field(default_factory=list)
+
+
+class LocalSyncEnqueuePayload(BaseModel):
+    device_id: str = "local-device"
+
+
+class LocalSyncFlushPayload(BaseModel):
+    cloud_api_url: str
+    access_token: str
 
 
 def _build_synthetic_demo_overview() -> Dict[str, Any]:
@@ -303,5 +313,27 @@ def create_app(config: Optional[LocalAPIConfig] = None) -> FastAPI:
         with _open_store() as store:
             tabs = store.list_browser_tabs(browser=browser)
         return {"count": len(tabs), "tabs": tabs}
+
+    # ------------------------------------------------------------------
+    # Phase 6: Local Offline-First Sync Queue Control
+    # ------------------------------------------------------------------
+    @app.get("/api/v1/sync/status", dependencies=[Depends(require_token)])
+    def get_sync_status() -> Dict[str, Any]:
+        with _open_store() as store:
+            counts = OfflineSyncQueue.get_status(store)
+        return {"queue": counts}
+
+    @app.post("/api/v1/sync/enqueue-sessions", dependencies=[Depends(require_token)])
+    def enqueue_sessions_for_sync(payload: LocalSyncEnqueuePayload) -> Dict[str, Any]:
+        with _open_store() as store:
+            queued = OfflineSyncQueue.enqueue_unsynced_sessions(store, device_id=payload.device_id)
+            counts = OfflineSyncQueue.get_status(store)
+        return {"queued": queued, "queue": counts}
+
+    @app.post("/api/v1/sync/flush", dependencies=[Depends(require_token)])
+    def flush_sync_queue(payload: LocalSyncFlushPayload) -> Dict[str, Any]:
+        sender = make_http_sync_sender(payload.cloud_api_url, payload.access_token)
+        with _open_store() as store:
+            return OfflineSyncQueue.flush(store, sender)
 
     return app
