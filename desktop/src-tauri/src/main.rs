@@ -23,7 +23,7 @@ fn main() {
 
             let menu = Menu::with_items(app, &[&open_item, &pause_item, &settings_item, &quit_item])?;
 
-            TrayIconBuilder::new()
+            let mut tray = TrayIconBuilder::new()
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" | "settings" => {
@@ -42,8 +42,13 @@ fn main() {
                         app.exit(0);
                     }
                     _ => {}
-                })
-                .build(app)?;
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray = tray.icon(icon.clone());
+            }
+
+            tray.build(app)?;
 
             Ok(())
         })

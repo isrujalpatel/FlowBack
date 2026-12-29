@@ -53,7 +53,7 @@ jobs:
       - name: Build Tauri Windows binary
         working-directory: desktop
         run: |
-          npm install @tauri-apps/cli
+          npm install
           npx tauri build --no-bundle
 
       - name: Install Inno Setup & build FlowBackSetup.exe
