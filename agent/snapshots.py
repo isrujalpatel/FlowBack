@@ -104,12 +104,18 @@ class SnapshotManager:
                         seen_terminals.add(project_path)
                         payload.terminals.append({"app_name": app_name, "cwd": project_path})
 
-        if browser_tabs:
-            for tab in browser_tabs:
-                url = (tab.get("url") or "").strip()
-                title = (tab.get("title") or url).strip()
-                if url:
-                    payload.browser_tabs.append({"title": title, "url": url})
+        tabs_to_store = browser_tabs
+        if tabs_to_store is None:
+            tabs_to_store = [
+                {"title": t["title"], "url": t["url"]}
+                for t in store.list_browser_tabs()
+            ]
+
+        for tab in tabs_to_store:
+            url = (tab.get("url") or "").strip()
+            title = (tab.get("title") or url).strip()
+            if url:
+                payload.browser_tabs.append({"title": title, "url": url})
 
         snapshot_id = str(uuid.uuid4())
         captured_at = datetime.now(timezone.utc).isoformat()

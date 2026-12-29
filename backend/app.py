@@ -9,7 +9,8 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from agent.recovery import RecoveryManager
+from agent.privacy import sanitize_window_title
+from agent.recovery import _is_safe_http_url, RecoveryManager
 from agent.snapshots import SnapshotManager
 from agent.sqlite_store import SQLiteActivityStore
 from backend.config import LocalAPIConfig
@@ -29,6 +30,18 @@ class SnapshotCreatePayload(BaseModel):
 class RestoreConfirmPayload(BaseModel):
     confirmed: bool = False
     selected_indices: Optional[List[int]] = None
+
+
+class BrowserTabItem(BaseModel):
+    title: str = ""
+    url: str
+    incognito: bool = False
+    active: bool = False
+
+
+class BrowserTabsSyncPayload(BaseModel):
+    browser: str = Field(default="chrome", pattern="^(chrome|edge)$")
+    tabs: List[BrowserTabItem] = Field(default_factory=list)
 
 
 def _build_synthetic_demo_overview() -> Dict[str, Any]:
@@ -69,6 +82,7 @@ def create_app(config: Optional[LocalAPIConfig] = None) -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cfg.allowed_origins,
+        allow_origin_regex=r"^(chrome|edge)-extension://[a-z0-9]+$",
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "X-FlowBack-Token", "Content-Type"],
@@ -255,5 +269,39 @@ def create_app(config: Optional[LocalAPIConfig] = None) -> FastAPI:
         with _open_store() as store:
             logs = RecoveryManager.list_restore_logs(store, limit=limit)
         return {"count": len(logs), "logs": logs}
+
+    # ------------------------------------------------------------------
+    # Phase 5: Chrome / Edge Manifest V3 Browser Tabs
+    # ------------------------------------------------------------------
+    @app.post("/api/v1/browser/tabs", dependencies=[Depends(require_token)])
+    def sync_browser_tabs(payload: BrowserTabsSyncPayload) -> Dict[str, Any]:
+        safe_tabs: List[Dict[str, Any]] = []
+        skipped_count = 0
+        for tab in payload.tabs:
+            if tab.incognito or not _is_safe_http_url(tab.url):
+                skipped_count += 1
+                continue
+            clean_title, was_redacted = sanitize_window_title(tab.title or tab.url)
+            safe_tabs.append(
+                {
+                    "title": clean_title,
+                    "url": tab.url.strip(),
+                    "is_active": tab.active,
+                    "is_redacted": was_redacted,
+                }
+            )
+        with _open_store() as store:
+            stored_count = store.replace_browser_tabs(payload.browser, safe_tabs)
+        return {
+            "browser": payload.browser,
+            "stored_count": stored_count,
+            "skipped_count": skipped_count,
+        }
+
+    @app.get("/api/v1/browser/tabs", dependencies=[Depends(require_token)])
+    def get_browser_tabs(browser: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+        with _open_store() as store:
+            tabs = store.list_browser_tabs(browser=browser)
+        return {"count": len(tabs), "tabs": tabs}
 
     return app

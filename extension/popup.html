@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>FlowBack Tab Companion</title>
+  <style>
+    body {
+      width: 300px;
+      margin: 0;
+      padding: 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #F3EEE3;
+      color: #111111;
+    }
+    .header { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: #D9541E; }
+    h1 { font-size: 15px; margin: 0; }
+    label { display: block; font-size: 12px; font-weight: 600; margin-bottom: 4px; }
+    input[type="password"] {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 8px;
+      border: 1px solid #E2DACB;
+      border-radius: 8px;
+      background: #FAF7F1;
+      color: #111111;
+      margin-bottom: 10px;
+    }
+    .row { display: flex; justify-content: space-between; align-items: center; font-size: 12px; margin-bottom: 12px; }
+    .btn {
+      width: 100%;
+      padding: 8px 10px;
+      border: none;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      margin-bottom: 8px;
+    }
+    .btn-primary { background: #D9541E; color: #F3EEE3; }
+    .btn-dark { background: #111111; color: #F3EEE3; }
+    .status { font-size: 11.5px; color: #5A544B; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="dot"></div>
+    <h1>FlowBack Tab Companion</h1>
+  </div>
+  <label for="tokenInput">Local API Token (127.0.0.1:8000)</label>
+  <input id="tokenInput" type="password" placeholder="Paste X-FlowBack-Token" />
+
+  <div class="row">
+    <span>Pause Tab Sync</span>
+    <input id="pauseToggle" type="checkbox" style="accent-color:#D9541E" />
+  </div>
+
+  <button id="saveBtn" class="btn btn-dark">Save Token</button>
+  <button id="syncBtn" class="btn btn-primary">Sync Tabs Now</button>
+  <div id="statusText" class="status">Never captures Incognito / InPrivate tabs.</div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

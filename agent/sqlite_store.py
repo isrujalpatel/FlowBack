@@ -115,6 +115,16 @@ CREATE TABLE IF NOT EXISTS sync_queue (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS browser_tabs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    browser TEXT NOT NULL,
+    title TEXT NOT NULL,
+    url TEXT NOT NULL,
+    is_active INTEGER NOT NULL DEFAULT 0,
+    is_redacted INTEGER NOT NULL DEFAULT 0,
+    captured_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_activity_events_session ON activity_events(session_id);
 CREATE INDEX IF NOT EXISTS idx_activity_events_started ON activity_events(started_at);
 CREATE INDEX IF NOT EXISTS idx_app_transitions_session ON app_transitions(session_id);
@@ -386,8 +396,44 @@ class SQLiteActivityStore:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    # ------------------------------------------------------------------
+    # Browser Tabs (Phase 5)
+    # ------------------------------------------------------------------
+    def replace_browser_tabs(self, browser: str, tabs: List[Dict[str, Any]]) -> int:
+        now = _utc_now_iso()
+        self._conn.execute("DELETE FROM browser_tabs WHERE browser = ?", (browser,))
+        for tab in tabs:
+            self._conn.execute(
+                """
+                INSERT INTO browser_tabs (browser, title, url, is_active, is_redacted, captured_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    browser,
+                    tab["title"],
+                    tab["url"],
+                    int(bool(tab.get("is_active", False))),
+                    int(bool(tab.get("is_redacted", False))),
+                    now,
+                ),
+            )
+        self._conn.commit()
+        return len(tabs)
+
+    def list_browser_tabs(self, browser: Optional[str] = None) -> List[Dict[str, Any]]:
+        if browser:
+            rows = self._conn.execute(
+                "SELECT browser, title, url, is_active, is_redacted, captured_at FROM browser_tabs WHERE browser = ? ORDER BY id ASC",
+                (browser,),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT browser, title, url, is_active, is_redacted, captured_at FROM browser_tabs ORDER BY id ASC"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
     def delete_history(self) -> None:
-        """Delete all local activity, session, transition, and snapshot records."""
-        for table in ("restore_logs", "workspace_snapshots", "app_transitions", "activity_events", "sessions"):
+        """Delete all local activity, session, transition, browser tab, and snapshot records."""
+        for table in ("restore_logs", "workspace_snapshots", "browser_tabs", "app_transitions", "activity_events", "sessions"):
             self._conn.execute(f"DELETE FROM {table}")
         self._conn.commit()
