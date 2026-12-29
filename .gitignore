@@ -21,6 +21,7 @@ dist/
 target/
 build/
 *.spec
+!installer/flowback_agent.spec
 *.exe
 
 # OS
