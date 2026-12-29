@@ -9,12 +9,26 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from agent.recovery import RecoveryManager
+from agent.snapshots import SnapshotManager
 from agent.sqlite_store import SQLiteActivityStore
 from backend.config import LocalAPIConfig
 
 
 class SettingValuePayload(BaseModel):
     value: Any = Field(..., description="JSON-serializable setting value")
+
+
+class SnapshotCreatePayload(BaseModel):
+    session_id: Optional[str] = None
+    trigger_type: str = Field(default="manual", pattern="^(periodic|manual|event)$")
+    label: Optional[str] = None
+    browser_tabs: Optional[List[Dict[str, str]]] = None
+
+
+class RestoreConfirmPayload(BaseModel):
+    confirmed: bool = False
+    selected_indices: Optional[List[int]] = None
 
 
 def _build_synthetic_demo_overview() -> Dict[str, Any]:
@@ -188,5 +202,58 @@ def create_app(config: Optional[LocalAPIConfig] = None) -> FastAPI:
     @app.get("/api/v1/demo/overview", dependencies=[Depends(require_token)])
     def get_demo_overview() -> Dict[str, Any]:
         return _build_synthetic_demo_overview()
+
+    # ------------------------------------------------------------------
+    # Phase 4: Workspace Snapshots & Supported Recovery
+    # ------------------------------------------------------------------
+    @app.get("/api/v1/snapshots", dependencies=[Depends(require_token)])
+    def list_snapshots(limit: int = Query(default=25, ge=1, le=200)) -> Dict[str, Any]:
+        with _open_store() as store:
+            items = SnapshotManager.list_snapshots(store, limit=limit)
+        return {"is_synthetic": False, "count": len(items), "snapshots": items}
+
+    @app.post("/api/v1/snapshots", dependencies=[Depends(require_token)])
+    def create_snapshot(payload: SnapshotCreatePayload) -> Dict[str, Any]:
+        with _open_store() as store:
+            snapshot = SnapshotManager.capture_from_session(
+                store,
+                session_id=payload.session_id,
+                trigger_type=payload.trigger_type,
+                label=payload.label,
+                browser_tabs=payload.browser_tabs,
+            )
+        return {"snapshot": snapshot}
+
+    @app.get("/api/v1/snapshots/{snapshot_id}/preview", dependencies=[Depends(require_token)])
+    def preview_snapshot_restore(snapshot_id: str) -> Dict[str, Any]:
+        with _open_store() as store:
+            snapshot = SnapshotManager.get_snapshot(store, snapshot_id)
+        if snapshot is None:
+            raise HTTPException(status_code=404, detail="Snapshot not found.")
+        return RecoveryManager.build_preview(snapshot)
+
+    @app.post("/api/v1/snapshots/{snapshot_id}/restore", dependencies=[Depends(require_token)])
+    def restore_snapshot(snapshot_id: str, payload: RestoreConfirmPayload) -> Dict[str, Any]:
+        if not payload.confirmed:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Explicit user confirmation (confirmed=true) is required before restoring.",
+            )
+        with _open_store() as store:
+            snapshot = SnapshotManager.get_snapshot(store, snapshot_id)
+            if snapshot is None:
+                raise HTTPException(status_code=404, detail="Snapshot not found.")
+            return RecoveryManager.execute_restore(
+                store,
+                snapshot,
+                confirmed=True,
+                selected_indices=payload.selected_indices,
+            )
+
+    @app.get("/api/v1/restore-logs", dependencies=[Depends(require_token)])
+    def list_restore_logs(limit: int = Query(default=25, ge=1, le=200)) -> Dict[str, Any]:
+        with _open_store() as store:
+            logs = RecoveryManager.list_restore_logs(store, limit=limit)
+        return {"count": len(logs), "logs": logs}
 
     return app
