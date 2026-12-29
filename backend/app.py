@@ -17,6 +17,7 @@ from agent.sync_queue import make_http_sync_sender, OfflineSyncQueue
 from backend.analytics import AnalyticsFilter, AnalyticsService
 from backend.config import LocalAPIConfig
 from intelligence.ml_engine import MLEngine
+from intelligence.rag_assistant import WorkspaceRAGAssistant
 
 
 class SettingValuePayload(BaseModel):
@@ -63,6 +64,16 @@ class MLPredictPayload(BaseModel):
     prev_app: str = "__start__"
     project_ctx: str = "Unassigned"
     idle_seconds: float = Field(default=0.0, ge=0.0)
+
+
+class AssistantAskPayload(BaseModel):
+    query: str
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    project: Optional[str] = None
+    top_k: int = Field(default=3, ge=1, le=10)
+    use_ollama: bool = False
+    ollama_model: str = "llama3.2"
 
 
 def _build_synthetic_demo_overview() -> Dict[str, Any]:
@@ -469,6 +480,30 @@ def create_app(config: Optional[LocalAPIConfig] = None) -> FastAPI:
                 prev_app=payload.prev_app,
                 project_ctx=payload.project_ctx,
                 idle_seconds=payload.idle_seconds,
+            )
+
+    # ------------------------------------------------------------------
+    # Phase 9: AI Workspace Assistant & Hybrid SQL/RAG
+    # ------------------------------------------------------------------
+    @app.post("/api/v1/assistant/index", dependencies=[Depends(require_token)])
+    def assistant_index_sessions() -> Dict[str, Any]:
+        with _open_store() as store:
+            docs = WorkspaceRAGAssistant.build_session_docs(store)
+        return {"indexed_sessions": len(docs)}
+
+    @app.post("/api/v1/assistant/ask", dependencies=[Depends(require_token)])
+    def assistant_ask(payload: AssistantAskPayload) -> Dict[str, Any]:
+        assistant = WorkspaceRAGAssistant()
+        with _open_store() as store:
+            return assistant.ask(
+                store,
+                payload.query,
+                start_date=payload.start_date,
+                end_date=payload.end_date,
+                project=payload.project,
+                top_k=payload.top_k,
+                use_ollama=payload.use_ollama,
+                ollama_model=payload.ollama_model,
             )
 
     return app
