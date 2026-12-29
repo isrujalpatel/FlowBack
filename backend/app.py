@@ -5,7 +5,7 @@ from __future__ import annotations
 import secrets
 from typing import Any, Dict, List, Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -14,6 +14,7 @@ from agent.recovery import _is_safe_http_url, RecoveryManager
 from agent.snapshots import SnapshotManager
 from agent.sqlite_store import SQLiteActivityStore
 from agent.sync_queue import make_http_sync_sender, OfflineSyncQueue
+from backend.analytics import AnalyticsFilter, AnalyticsService
 from backend.config import LocalAPIConfig
 
 
@@ -335,5 +336,93 @@ def create_app(config: Optional[LocalAPIConfig] = None) -> FastAPI:
         sender = make_http_sync_sender(payload.cloud_api_url, payload.access_token)
         with _open_store() as store:
             return OfflineSyncQueue.flush(store, sender)
+
+    # ------------------------------------------------------------------
+    # Phase 7: Analytics & CSV Reporting
+    # ------------------------------------------------------------------
+    def _make_filter(
+        start_date: Optional[str],
+        end_date: Optional[str],
+        app_name: Optional[str],
+        project: Optional[str],
+        category: Optional[str],
+    ) -> AnalyticsFilter:
+        return AnalyticsFilter(
+            start_date=start_date,
+            end_date=end_date,
+            app_name=app_name,
+            project=project,
+            category=category,
+        )
+
+    @app.get("/api/v1/analytics/report", dependencies=[Depends(require_token)])
+    def analytics_report(
+        granularity: str = Query(default="daily", pattern="^(daily|weekly|monthly)$"),
+        start_date: Optional[str] = Query(default=None),
+        end_date: Optional[str] = Query(default=None),
+        app_name: Optional[str] = Query(default=None),
+        project: Optional[str] = Query(default=None),
+        category: Optional[str] = Query(default=None),
+    ) -> Dict[str, Any]:
+        flt = _make_filter(start_date, end_date, app_name, project, category)
+        with _open_store() as store:
+            return AnalyticsService.get_report(store, granularity=granularity, flt=flt)
+
+    @app.get("/api/v1/analytics/apps", dependencies=[Depends(require_token)])
+    def analytics_apps(
+        start_date: Optional[str] = Query(default=None),
+        end_date: Optional[str] = Query(default=None),
+        app_name: Optional[str] = Query(default=None),
+        project: Optional[str] = Query(default=None),
+        category: Optional[str] = Query(default=None),
+    ) -> Dict[str, Any]:
+        flt = _make_filter(start_date, end_date, app_name, project, category)
+        with _open_store() as store:
+            items = AnalyticsService.get_app_breakdown(store, flt=flt)
+        return {"is_synthetic": False, "count": len(items), "apps": items}
+
+    @app.get("/api/v1/analytics/projects", dependencies=[Depends(require_token)])
+    def analytics_projects(
+        start_date: Optional[str] = Query(default=None),
+        end_date: Optional[str] = Query(default=None),
+        app_name: Optional[str] = Query(default=None),
+        project: Optional[str] = Query(default=None),
+        category: Optional[str] = Query(default=None),
+    ) -> Dict[str, Any]:
+        flt = _make_filter(start_date, end_date, app_name, project, category)
+        with _open_store() as store:
+            items = AnalyticsService.get_project_breakdown(store, flt=flt)
+        return {"is_synthetic": False, "count": len(items), "projects": items}
+
+    @app.get("/api/v1/analytics/timeline", dependencies=[Depends(require_token)])
+    def analytics_timeline(
+        start_date: Optional[str] = Query(default=None),
+        end_date: Optional[str] = Query(default=None),
+        app_name: Optional[str] = Query(default=None),
+        project: Optional[str] = Query(default=None),
+        category: Optional[str] = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> Dict[str, Any]:
+        flt = _make_filter(start_date, end_date, app_name, project, category)
+        with _open_store() as store:
+            return AnalyticsService.get_timeline(store, flt=flt, limit=limit)
+
+    @app.get("/api/v1/analytics/export.csv", dependencies=[Depends(require_token)])
+    def analytics_export_csv(
+        granularity: str = Query(default="daily", pattern="^(daily|weekly|monthly)$"),
+        start_date: Optional[str] = Query(default=None),
+        end_date: Optional[str] = Query(default=None),
+        app_name: Optional[str] = Query(default=None),
+        project: Optional[str] = Query(default=None),
+        category: Optional[str] = Query(default=None),
+    ) -> Response:
+        flt = _make_filter(start_date, end_date, app_name, project, category)
+        with _open_store() as store:
+            csv_text = AnalyticsService.export_csv(store, granularity=granularity, flt=flt)
+        return Response(
+            content=csv_text,
+            media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="flowback-report.csv"'},
+        )
 
     return app
