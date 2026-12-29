@@ -2,9 +2,8 @@ services:
   - type: web
     name: flowback-cloud-api
     runtime: python
-    rootDir: cloud
-    buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    buildCommand: pip install -r cloud/requirements.txt
+    startCommand: uvicorn cloud.main:app --host 0.0.0.0 --port $PORT
     envVars:
       - key: SUPABASE_URL
         sync: false
