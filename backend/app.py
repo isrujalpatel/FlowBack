@@ -1,0 +1,192 @@
+"""Local FastAPI application serving measured FlowBack SQLite data."""
+
+from __future__ import annotations
+
+import secrets
+from typing import Any, Dict, List, Optional
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+from agent.sqlite_store import SQLiteActivityStore
+from backend.config import LocalAPIConfig
+
+
+class SettingValuePayload(BaseModel):
+    value: Any = Field(..., description="JSON-serializable setting value")
+
+
+def _build_synthetic_demo_overview() -> Dict[str, Any]:
+    """Clearly labeled synthetic demo payload for UI layout preview only."""
+    return {
+        "is_synthetic": True,
+        "notice": "SYNTHETIC DEMO DATA — Not measured from your computer.",
+        "summary": {
+            "sessions": 4,
+            "activity_events": 128,
+            "app_transitions": 34,
+            "active_seconds": 14520,
+            "idle_seconds": 1680,
+            "top_apps": [
+                {"app_name": "Code.exe", "event_count": 64, "total_seconds": 7800.0},
+                {"app_name": "chrome.exe", "event_count": 32, "total_seconds": 3900.0},
+                {"app_name": "windowsterminal.exe", "event_count": 20, "total_seconds": 2100.0},
+                {"app_name": "explorer.exe", "event_count": 12, "total_seconds": 720.0},
+            ],
+        },
+        "projects": [
+            {"project_path": "FlowBack", "total_seconds": 9420.0, "event_count": 78},
+            {"project_path": "Docs", "total_seconds": 2400.0, "event_count": 22},
+        ],
+    }
+
+
+def create_app(config: Optional[LocalAPIConfig] = None) -> FastAPI:
+    cfg = config or LocalAPIConfig()
+
+    app = FastAPI(
+        title="FlowBack Local API",
+        version="0.3.0",
+        description="Loopback-only authenticated API backed by the local SQLite database.",
+    )
+    app.state.config = cfg
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cfg.allowed_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "X-FlowBack-Token", "Content-Type"],
+    )
+
+    def require_token(
+        x_flowback_token: Optional[str] = Header(default=None, alias="X-FlowBack-Token"),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    ) -> None:
+        candidate = x_flowback_token
+        if not candidate and authorization and authorization.lower().startswith("bearer "):
+            candidate = authorization[7:].strip()
+        if not candidate or not secrets.compare_digest(candidate, cfg.api_token):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or missing local API token.",
+            )
+
+    def _open_store() -> SQLiteActivityStore:
+        return SQLiteActivityStore(cfg.db_path)
+
+    @app.get("/health")
+    def health() -> Dict[str, Any]:
+        return {"status": "ok", "service": "flowback-local-api", "loopback_only": True}
+
+    @app.get("/api/v1/summary", dependencies=[Depends(require_token)])
+    def get_summary() -> Dict[str, Any]:
+        with _open_store() as store:
+            data = store.get_summary()
+        return {"is_synthetic": False, "is_measured": True, **data}
+
+    @app.get("/api/v1/sessions", dependencies=[Depends(require_token)])
+    def list_sessions(
+        limit: int = Query(default=50, ge=1, le=500),
+        project: Optional[str] = Query(default=None),
+    ) -> Dict[str, Any]:
+        with _open_store() as store:
+            sessions = store.list_sessions(limit=limit)
+        if project:
+            needle = project.lower()
+            sessions = [
+                s for s in sessions if (s.get("primary_project") or "").lower().find(needle) != -1
+            ]
+        return {"is_synthetic": False, "count": len(sessions), "sessions": sessions}
+
+    @app.get("/api/v1/sessions/{session_id}", dependencies=[Depends(require_token)])
+    def get_session(session_id: str) -> Dict[str, Any]:
+        with _open_store() as store:
+            session = store.get_session(session_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail="Session not found.")
+        return {"is_synthetic": False, "session": session}
+
+    @app.get("/api/v1/activity/live", dependencies=[Depends(require_token)])
+    def get_live_activity(limit: int = Query(default=25, ge=1, le=200)) -> Dict[str, Any]:
+        with _open_store() as store:
+            rows = store._conn.execute(
+                """
+                SELECT id, session_id, app_name, exe_name, window_title, project_path,
+                       started_at, ended_at, duration_seconds, idle_seconds,
+                       is_active, is_measured, is_redacted, platform, source_mode
+                FROM activity_events
+                ORDER BY started_at DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        events = [dict(r) for r in rows]
+        return {"is_synthetic": False, "count": len(events), "events": events}
+
+    @app.get("/api/v1/apps/usage", dependencies=[Depends(require_token)])
+    def get_apps_usage(limit: int = Query(default=25, ge=1, le=200)) -> Dict[str, Any]:
+        with _open_store() as store:
+            rows = store._conn.execute(
+                """
+                SELECT app_name, COUNT(*) AS event_count,
+                       ROUND(SUM(duration_seconds), 2) AS total_seconds,
+                       SUM(CASE WHEN is_active = 1 THEN duration_seconds ELSE 0 END) AS active_seconds
+                FROM activity_events
+                GROUP BY app_name
+                ORDER BY total_seconds DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        apps = [dict(r) for r in rows]
+        return {"is_synthetic": False, "count": len(apps), "apps": apps}
+
+    @app.get("/api/v1/projects", dependencies=[Depends(require_token)])
+    def get_project_analytics(limit: int = Query(default=25, ge=1, le=200)) -> Dict[str, Any]:
+        with _open_store() as store:
+            rows = store._conn.execute(
+                """
+                SELECT COALESCE(project_path, 'Unassigned') AS project_path,
+                       COUNT(*) AS event_count,
+                       ROUND(SUM(duration_seconds), 2) AS total_seconds
+                FROM activity_events
+                GROUP BY COALESCE(project_path, 'Unassigned')
+                ORDER BY total_seconds DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        projects = [dict(r) for r in rows]
+        return {"is_synthetic": False, "count": len(projects), "projects": projects}
+
+    @app.get("/api/v1/transitions", dependencies=[Depends(require_token)])
+    def get_transitions(limit: int = Query(default=50, ge=1, le=500)) -> Dict[str, Any]:
+        with _open_store() as store:
+            items: List[Dict[str, Any]] = store.list_transitions(limit=limit)
+        return {"is_synthetic": False, "count": len(items), "transitions": items}
+
+    @app.get("/api/v1/settings/{key}", dependencies=[Depends(require_token)])
+    def get_setting(key: str) -> Dict[str, Any]:
+        with _open_store() as store:
+            value = store.get_setting(key)
+        return {"key": key, "value": value}
+
+    @app.put("/api/v1/settings/{key}", dependencies=[Depends(require_token)])
+    def set_setting(key: str, payload: SettingValuePayload) -> Dict[str, Any]:
+        with _open_store() as store:
+            store.set_setting(key, payload.value)
+        return {"key": key, "value": payload.value, "saved": True}
+
+    @app.delete("/api/v1/history", dependencies=[Depends(require_token)])
+    def delete_history() -> Dict[str, Any]:
+        with _open_store() as store:
+            store.delete_history()
+        return {"deleted": True}
+
+    @app.get("/api/v1/demo/overview", dependencies=[Depends(require_token)])
+    def get_demo_overview() -> Dict[str, Any]:
+        return _build_synthetic_demo_overview()
+
+    return app

@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Local data & secrets
+.env
+.env.*
+!.env.example
+.data/
+*.db
+*.db-wal
+*.db-shm
+*.jsonl
+
+# Node / Tauri / Build
+node_modules/
+dist/
+target/
+build/
+*.spec
+*.exe
+
+# OS
+.DS_Store
+Thumbs.db

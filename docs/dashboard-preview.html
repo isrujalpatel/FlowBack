@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FlowBack — Cream / Ink Black / Burnt Orange Layout Preview</title>
+  <style>
+    :root {
+      --cream: #F3EEE3;
+      --cream-card: #FAF7F1;
+      --cream-border: #E2DACB;
+      --ink: #111111;
+      --ink-muted: #5A544B;
+      --burnt: #D9541E;
+      --burnt-hover: #B84314;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--cream);
+      color: var(--ink);
+      display: flex;
+      min-height: 100vh;
+    }
+    aside {
+      width: 260px;
+      background: var(--ink);
+      color: var(--cream);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 28px; }
+    .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--burnt); }
+    .brand h1 { font-size: 18px; font-weight: 700; }
+    .brand p { font-size: 11px; color: rgba(243,238,227,0.6); }
+    nav { display: flex; flex-direction: column; gap: 4px; flex: 1; }
+    .nav-btn {
+      background: transparent;
+      border: none;
+      color: rgba(243,238,227,0.78);
+      text-align: left;
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 13.5px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .nav-btn:hover { background: rgba(255,255,255,0.08); color: var(--cream); }
+    .nav-btn.active { background: var(--burnt); color: var(--cream); }
+    .sidebar-foot {
+      border-top: 1px solid rgba(255,255,255,0.14);
+      padding-top: 14px;
+      font-size: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .toggle-row { display: flex; justify-content: space-between; align-items: center; cursor: pointer; }
+    main { flex: 1; padding: 32px; overflow-y: auto; }
+    .banner {
+      display: none;
+      margin-bottom: 20px;
+      padding: 12px 16px;
+      border-radius: 12px;
+      border: 1px solid rgba(217,84,30,0.4);
+      background: rgba(217,84,30,0.1);
+      font-size: 13px;
+    }
+    .banner.show { display: block; }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid var(--cream-border);
+      padding-bottom: 16px;
+      margin-bottom: 24px;
+    }
+    .eyebrow { font-size: 11px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--burnt); font-weight: 700; }
+    header h2 { font-size: 24px; font-weight: 700; margin-top: 2px; }
+    .pill {
+      background: var(--cream-card);
+      border: 1px solid var(--cream-border);
+      padding: 6px 14px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+    .card {
+      background: var(--cream-card);
+      border: 1px solid var(--cream-border);
+      border-radius: 16px;
+      padding: 20px;
+    }
+    .card.ink { background: var(--ink); color: var(--cream); border-color: var(--ink); }
+    .card-label { font-size: 12px; color: var(--ink-muted); font-weight: 500; }
+    .card.ink .card-label { color: rgba(243,238,227,0.7); }
+    .card-val { font-size: 28px; font-weight: 700; margin-top: 8px; }
+    .bar-row { margin-top: 14px; }
+    .bar-meta { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 6px; }
+    .bar-track { height: 8px; border-radius: 999px; background: var(--cream-border); overflow: hidden; }
+    .bar-fill { height: 100%; border-radius: 999px; background: var(--burnt); }
+    .btn-primary {
+      background: var(--burnt);
+      color: var(--cream);
+      border: none;
+      border-radius: 8px;
+      padding: 9px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-primary:hover { background: var(--burnt-hover); }
+    .muted { color: var(--ink-muted); font-size: 14px; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <aside>
+    <div class="brand">
+      <div class="dot"></div>
+      <div>
+        <h1>FlowBack</h1>
+        <p>Workspace Memory & Recovery</p>
+      </div>
+    </div>
+    <nav id="nav"></nav>
+    <div class="sidebar-foot">
+      <label class="toggle-row">
+        <span>Demo Mode (Synthetic)</span>
+        <input type="checkbox" id="demoToggle" checked style="accent-color:#D9541E" />
+      </label>
+      <div style="color:rgba(243,238,227,0.55)">Palette: #F3EEE3 · #111111 · #D9541E</div>
+    </div>
+  </aside>
+
+  <main>
+    <div id="demoBanner" class="banner show">
+      <strong>Synthetic Demo Mode:</strong> Values shown below are sample preview data, not measured activity from your device.
+    </div>
+    <header>
+      <div>
+        <div class="eyebrow">FlowBack Local-First</div>
+        <h2 id="pageTitle">Overview</h2>
+      </div>
+      <div class="pill" id="statusPill">Synthetic Preview</div>
+    </header>
+    <section id="content"></section>
+  </main>
+
+  <script>
+    const PAGES = [
+      "Overview", "Live Activity", "Application Usage", "Project Analytics",
+      "Session History", "Workspace Recovery", "ML Predictions", "AI Assistant",
+      "Devices & Sync", "Settings & Privacy"
+    ];
+    let current = "Overview";
+    let demo = true;
+
+    const nav = document.getElementById("nav");
+    const content = document.getElementById("content");
+    const pageTitle = document.getElementById("pageTitle");
+    const demoBanner = document.getElementById("demoBanner");
+    const statusPill = document.getElementById("statusPill");
+    const demoToggle = document.getElementById("demoToggle");
+
+    function render() {
+      nav.innerHTML = "";
+      PAGES.forEach(p => {
+        const b = document.createElement("button");
+        b.className = "nav-btn" + (p === current ? " active" : "");
+        b.textContent = p;
+        b.onclick = () => { current = p; render(); };
+        nav.appendChild(b);
+      });
+      pageTitle.textContent = current;
+      demoBanner.className = "banner" + (demo ? " show" : "");
+      statusPill.textContent = demo ? "Synthetic Preview" : "Offline / Waiting for Local API";
+
+      if (current === "Overview") {
+        const apps = [
+          ["Code.exe", "2h 10m · 64 events", 100],
+          ["chrome.exe", "1h 05m · 32 events", 50],
+          ["windowsterminal.exe", "35m · 20 events", 27],
+          ["explorer.exe", "12m · 12 events", 10],
+        ];
+        content.innerHTML = `
+          <div class="grid-4">
+            <div class="card ink"><div class="card-label">Active Time</div><div class="card-val">${demo ? "4h 02m" : "—"}</div></div>
+            <div class="card"><div class="card-label">Idle Time</div><div class="card-val">${demo ? "28m" : "—"}</div></div>
+            <div class="card"><div class="card-label">Sessions</div><div class="card-val">${demo ? "4" : "—"}</div></div>
+            <div class="card"><div class="card-label">Transitions</div><div class="card-val">${demo ? "34" : "—"}</div></div>
+          </div>
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <strong>Top Applications ${demo ? "(Synthetic)" : "(No Measured Data)"}</strong>
+              <span style="color:var(--burnt);font-size:12px;font-weight:600">${demo ? "128 events" : "0 events"}</span>
+            </div>
+            ${demo ? apps.map(([name, meta, pct]) => `
+              <div class="bar-row">
+                <div class="bar-meta"><span style="font-family:monospace;font-weight:600">${name}</span><span style="color:var(--ink-muted)">${meta}</span></div>
+                <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+              </div>`).join("") : `<p class="muted" style="margin-top:12px">Start the local API on 127.0.0.1:8000 or toggle Demo Mode to preview.</p>`}
+          </div>`;
+      } else if (current === "ML Predictions") {
+        content.innerHTML = `<div class="card"><strong>Data-Insufficient State</strong><p class="muted" style="margin-top:8px">Random Forest and Isolation Forest models activate in Phase 8 once enough real historical activity records exist.</p></div>`;
+      } else {
+        content.innerHTML = `<div class="card"><strong>${current}</strong><p class="muted" style="margin-top:8px">This view is styled with Cream (#F3EEE3), Ink Black (#111111), and Burnt Orange (#D9541E) and connects to the FlowBack Local API.</p><div style="margin-top:16px"><button class="btn-primary" onclick="alert('Action ready for Phase implementation')">Primary Action</button></div></div>`;
+      }
+    }
+
+    demoToggle.onchange = (e) => { demo = e.target.checked; render(); };
+    render();
+  </script>
+</body>
+</html>
