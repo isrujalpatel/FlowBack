@@ -16,6 +16,7 @@ from agent.sqlite_store import SQLiteActivityStore
 from agent.sync_queue import make_http_sync_sender, OfflineSyncQueue
 from backend.analytics import AnalyticsFilter, AnalyticsService
 from backend.config import LocalAPIConfig
+from intelligence.ml_engine import MLEngine
 
 
 class SettingValuePayload(BaseModel):
@@ -53,6 +54,15 @@ class LocalSyncEnqueuePayload(BaseModel):
 class LocalSyncFlushPayload(BaseModel):
     cloud_api_url: str
     access_token: str
+
+
+class MLPredictPayload(BaseModel):
+    hour: int = Field(ge=0, le=23)
+    weekday: int = Field(ge=0, le=6)
+    current_app: str
+    prev_app: str = "__start__"
+    project_ctx: str = "Unassigned"
+    idle_seconds: float = Field(default=0.0, ge=0.0)
 
 
 def _build_synthetic_demo_overview() -> Dict[str, Any]:
@@ -424,5 +434,41 @@ def create_app(config: Optional[LocalAPIConfig] = None) -> FastAPI:
             media_type="text/csv",
             headers={"Content-Disposition": 'attachment; filename="flowback-report.csv"'},
         )
+
+    # ------------------------------------------------------------------
+    # Phase 8: Local Machine Learning Engine
+    # ------------------------------------------------------------------
+    def _ml_engine() -> MLEngine:
+        return MLEngine(models_dir=cfg.db_path.parent / "models")
+
+    @app.get("/api/v1/ml/status", dependencies=[Depends(require_token)])
+    def ml_status() -> Dict[str, Any]:
+        with _open_store() as store:
+            readiness = _ml_engine().check_data_readiness(store)
+            active = store._conn.execute(
+                "SELECT id, model_name, version, trained_at, train_rows, metrics_json FROM ml_models WHERE is_active = 1 LIMIT 1"
+            ).fetchone()
+        return {
+            "readiness": readiness,
+            "active_model": dict(active) if active is not None else None,
+        }
+
+    @app.post("/api/v1/ml/train", dependencies=[Depends(require_token)])
+    def ml_train() -> Dict[str, Any]:
+        with _open_store() as store:
+            return _ml_engine().train(store)
+
+    @app.post("/api/v1/ml/predict", dependencies=[Depends(require_token)])
+    def ml_predict(payload: MLPredictPayload) -> Dict[str, Any]:
+        with _open_store() as store:
+            return _ml_engine().predict(
+                store,
+                hour=payload.hour,
+                weekday=payload.weekday,
+                current_app=payload.current_app,
+                prev_app=payload.prev_app,
+                project_ctx=payload.project_ctx,
+                idle_seconds=payload.idle_seconds,
+            )
 
     return app
