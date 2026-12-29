@@ -1,0 +1,71 @@
+name: Build FlowBack Windows Installer
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies & PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-phase1.txt fastapi uvicorn pydantic httpx scikit-learn pandas numpy joblib pyinstaller
+
+      - name: Run automated test suite
+        run: python -m unittest discover -s tests -v
+
+      - name: Build flowback-service.exe with PyInstaller
+        run: |
+          pyinstaller --distpath installer/dist --workpath installer/build installer/flowback_agent.spec
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Build React frontend
+        working-directory: frontend
+        run: |
+          npm install
+          npm run build
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Prepare Tauri sidecar binary
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path desktop/src-tauri/binaries | Out-Null
+          Copy-Item installer/dist/flowback-service.exe desktop/src-tauri/binaries/flowback-service-x86_64-pc-windows-msvc.exe -Force
+
+      - name: Build Tauri Windows binary
+        working-directory: desktop
+        run: |
+          npm install @tauri-apps/cli
+          npx tauri build --no-bundle
+
+      - name: Install Inno Setup & build FlowBackSetup.exe
+        shell: pwsh
+        run: |
+          choco install innosetup -y
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer/FlowBackSetup.iss
+
+      - name: Upload Windows .exe artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: flowback-windows-installer
+          path: |
+            installer/output/FlowBackSetup.exe
+            installer/dist/flowback-service.exe
