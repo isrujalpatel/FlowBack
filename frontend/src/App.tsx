@@ -276,7 +276,12 @@ export default function App() {
       {/* Ink Black Sidebar */}
       <aside className="w-64 shrink-0 bg-[#111111] text-[#F3EEE3] p-5 flex flex-col">
         <div className="mb-7 flex items-center gap-2.5">
-          <span className="h-3 w-3 rounded-full bg-[#D9541E]" />
+          <svg width="28" height="28" viewBox="0 0 64 64" className="shrink-0" aria-hidden="true">
+            <rect x="2" y="2" width="60" height="60" rx="14" fill="#111111" stroke="#D9541E" strokeWidth="3" />
+            <path d="M44 20 A16 16 0 1 0 46 39" fill="none" stroke="#D9541E" strokeWidth="6" strokeLinecap="round" />
+            <polygon points="39,14 50,15 46,26" fill="#F3EEE3" />
+            <circle cx="32" cy="32" r="5.5" fill="#F3EEE3" />
+          </svg>
           <div>
             <h1 className="text-lg font-bold tracking-tight text-[#F3EEE3]">FlowBack</h1>
             <p className="text-[11px] text-[#F3EEE3]/60">Workspace Memory & Recovery</p>

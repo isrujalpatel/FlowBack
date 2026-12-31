@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -19,6 +20,24 @@ from backend.app import create_app
 from backend.config import LocalAPIConfig
 
 logger = logging.getLogger(__name__)
+
+
+def _configure_stdio_and_logging(log_dir: Path):
+    """Prevent PyInstaller console=False crashes where sys.stdout/stderr are None."""
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_file = log_dir / "service.log"
+    fh = open(log_file, "a", encoding="utf-8", buffering=1)
+    if sys.stdout is None:
+        sys.stdout = fh
+    if sys.stderr is None:
+        sys.stderr = fh
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        handlers=[logging.FileHandler(log_file, encoding="utf-8")],
+        force=True,
+    )
+    return fh
 
 
 def _run_agent_loop(db_path: Path) -> None:
@@ -77,6 +96,7 @@ def _run_agent_loop(db_path: Path) -> None:
 def main() -> None:
     data_dir = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / ".flowback"
     db_path = Path(os.getenv("FLOWBACK_DB_PATH", str(data_dir / "flowback.db")))
+    _configure_stdio_and_logging(db_path.parent)
     port = int(os.getenv("FLOWBACK_LOCAL_PORT", "8000"))
 
     api_cfg = LocalAPIConfig(host="127.0.0.1", port=port, db_path=db_path)
@@ -85,7 +105,7 @@ def main() -> None:
     agent_thread = threading.Thread(target=_run_agent_loop, args=(db_path,), daemon=True)
     agent_thread.start()
 
-    uvicorn.run(app, host=api_cfg.host, port=api_cfg.port, log_level="info")
+    uvicorn.run(app, host=api_cfg.host, port=api_cfg.port, log_config=None, access_log=False)
 
 
 if __name__ == "__main__":

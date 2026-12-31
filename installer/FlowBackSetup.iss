@@ -7,6 +7,7 @@ AppVersion=1.0.2
 AppPublisher=FlowBack
 DefaultDirName={autopf}\FlowBack
 DefaultGroupName=FlowBack
+SetupIconFile=..\desktop\src-tauri\icons\icon.ico
 UninstallDisplayIcon={app}\FlowBack.exe
 OutputDir=output
 OutputBaseFilename=FlowBackSetup

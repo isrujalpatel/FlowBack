@@ -34,7 +34,38 @@ class TestPhase10Packaging(unittest.TestCase):
         self.assertIn("flowback-service.exe", iss_text)
 
     def test_launcher_imports_cleanly(self) -> None:
-        import installer.flowback_launcher  # noqa: F401
+        import logging
+        import sys
+        import installer.flowback_launcher as launcher
+
+        orig_out, orig_err = sys.stdout, sys.stderr
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                sys.stdout = None  # type: ignore
+                sys.stderr = None  # type: ignore
+                fh = launcher._configure_stdio_and_logging(Path(tmp))
+                self.assertIsNotNone(sys.stdout)
+                self.assertIsNotNone(sys.stderr)
+                for h in list(logging.getLogger().handlers):
+                    h.close()
+                    logging.getLogger().removeHandler(h)
+                if fh is not None:
+                    fh.close()
+        finally:
+            sys.stdout = orig_out
+            sys.stderr = orig_err
+
+    def test_app_and_extension_logos_exist(self) -> None:
+        for rel in (
+            "desktop/src-tauri/icons/icon.png",
+            "desktop/src-tauri/icons/icon.ico",
+            "extension/icons/icon16.png",
+            "extension/icons/icon32.png",
+            "extension/icons/icon48.png",
+            "extension/icons/icon128.png",
+        ):
+            p = ROOT / rel
+            self.assertTrue(p.exists() and p.stat().st_size > 0, f"Missing logo: {rel}")
 
     def test_persistent_token_and_consent_endpoints(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
