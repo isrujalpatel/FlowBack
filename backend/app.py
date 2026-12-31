@@ -129,7 +129,7 @@ def create_app(config: Optional[LocalAPIConfig] = None) -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cfg.allowed_origins,
-        allow_origin_regex=r"^(chrome|edge)-extension://[a-z0-9]+$",
+        allow_origin_regex=r"^(chrome|edge|ms-browser)-extension://[a-z0-9]+$|^extension://[a-z0-9]+$",
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "X-FlowBack-Token", "Content-Type"],
@@ -322,6 +322,14 @@ def create_app(config: Optional[LocalAPIConfig] = None) -> FastAPI:
     # ------------------------------------------------------------------
     @app.post("/api/v1/browser/tabs", dependencies=[Depends(require_token)])
     def sync_browser_tabs(payload: BrowserTabsSyncPayload) -> Dict[str, Any]:
+        with _open_store() as store:
+            if bool(store.get_setting("monitoring_paused", False)) or store.get_setting("monitoring_consent") is False:
+                return {
+                    "browser": payload.browser,
+                    "stored_count": 0,
+                    "skipped_count": len(payload.tabs),
+                    "paused_or_revoked": True,
+                }
         safe_tabs: List[Dict[str, Any]] = []
         skipped_count = 0
         for tab in payload.tabs:

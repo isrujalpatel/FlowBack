@@ -25,8 +25,16 @@ pauseToggle.addEventListener("change", async () => {
   statusText.textContent = pauseToggle.checked ? "Paused." : "Resumed.";
 });
 
-syncBtn.addEventListener("click", () => {
+syncBtn.addEventListener("click", async () => {
+  const tok = tokenInput.value.trim();
+  if (tok) {
+    await chrome.storage.local.set({ flowbackToken: tok });
+  }
   chrome.runtime.sendMessage({ type: "SYNC_NOW" }, async () => {
+    if (chrome.runtime.lastError) {
+      statusText.textContent = "Extension worker waking up—click Sync again.";
+      return;
+    }
     const { lastStatus } = await chrome.storage.local.get(["lastStatus"]);
     statusText.textContent = lastStatus || "Sync triggered.";
   });
