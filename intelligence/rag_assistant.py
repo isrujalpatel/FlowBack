@@ -27,7 +27,7 @@ _NUMERICAL_QUERY_RE = re.compile(
     re.IGNORECASE,
 )
 _OPEN_COUNT_RE = re.compile(
-    r"\bhow many times\b.*?\b(?:open(?:ed)?|visit(?:ed)?|use[d]?)\s+(?:the\s+)?([a-zA-Z0-9._ -]+?)(?:\s+on\b|\s+in\b|\s+today|\s+yesterday|\?|$)",
+    r"\bhow many times?\b.*?\b(?:open(?:ed)?|visit(?:ed)?|use[d]?)\s+(?:the\s+)?([a-zA-Z0-9._ -]+?)(?:\s+on\b|\s+in\b|\s+today|\s+yesterday|\?|$)",
     re.IGNORECASE,
 )
 
