@@ -33,7 +33,7 @@ import {
   type TransitionRow,
 } from "./components/SecondaryPages";
 
-const APP_VERSION = "1.0.1";
+const APP_VERSION = "1.0.2";
 
 function isNewerVersion(remoteTag: string, current: string): boolean {
   const clean = (v: string) =>
@@ -153,20 +153,40 @@ export default function App() {
     }
   }, []);
 
-  // Auto-discover token via Tauri IPC when running inside desktop app
+  // Auto-discover token via Tauri IPC when running inside desktop app (with startup retry while sidecar boots)
   useEffect(() => {
     let active = true;
     (async () => {
-      const tauriToken = await readTauriLocalToken();
-      if (active && tauriToken) {
-        setToken(tauriToken);
-        await loadAllForToken(tauriToken);
+      for (let attempt = 0; attempt < 10 && active; attempt++) {
+        const tauriToken = await readTauriLocalToken();
+        if (tauriToken) {
+          setToken(tauriToken);
+          try {
+            const c: LocalApiClientConfig = { baseUrl: "http://127.0.0.1:8000", token: tauriToken };
+            const [statusRes, sumRes, insightsRes] = await Promise.all([
+              apiRequest<AgentStatus>(c, "/api/v1/agent/status"),
+              apiRequest<SummaryResponse>(c, "/api/v1/summary"),
+              apiRequest<InsightsResponse>(c, "/api/v1/ml/insights").catch(() => null),
+            ]);
+            if (active) {
+              setAgentStatus(statusRes);
+              setLiveSummary(sumRes);
+              setInsights(insightsRes);
+              setConnected(true);
+              setApiError("");
+            }
+            return;
+          } catch {
+            // Sidecar may still be binding 127.0.0.1:8000; retry shortly
+          }
+        }
+        await new Promise((r) => setTimeout(r, 1000));
       }
     })();
     return () => {
       active = false;
     };
-  }, [loadAllForToken]);
+  }, []);
 
   // Silently check GitHub Releases on startup (fails quietly when offline)
   useEffect(() => {

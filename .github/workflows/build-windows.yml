@@ -33,6 +33,23 @@ jobs:
         run: |
           pyinstaller --distpath installer/dist --workpath installer/build installer/flowback_agent.spec
 
+      - name: Smoke-test flowback-service.exe startup on Windows
+        shell: pwsh
+        run: |
+          $env:FLOWBACK_DB_PATH = "$env:RUNNER_TEMP\smoke.db"
+          $env:FLOWBACK_LOCAL_TOKEN = "ci-smoke-token"
+          $proc = Start-Process -FilePath "installer\dist\flowback-service.exe" -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 20; $i++) {
+            Start-Sleep -Seconds 1
+            try {
+              $resp = Invoke-RestMethod -Uri "http://127.0.0.1:8000/health" -TimeoutSec 2
+              if ($resp.status -eq "ok") { $ok = $true; break }
+            } catch {}
+          }
+          Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          if (-not $ok) { throw "flowback-service.exe failed health check" }
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
