@@ -479,6 +479,18 @@ def create_app(config: Optional[LocalAPIConfig] = None) -> FastAPI:
             "active_model": dict(active) if active is not None else None,
         }
 
+    @app.get("/api/v1/ml/insights", dependencies=[Depends(require_token)])
+    def ml_insights(
+        gaming_warning_hours: float = Query(default=4.0, ge=0.5, le=24.0),
+        daily_app_warning_hours: float = Query(default=6.0, ge=0.5, le=24.0),
+    ) -> Dict[str, Any]:
+        with _open_store() as store:
+            return MLEngine.get_behavior_insights(
+                store,
+                gaming_warning_hours=gaming_warning_hours,
+                daily_app_warning_hours=daily_app_warning_hours,
+            )
+
     @app.post("/api/v1/ml/train", dependencies=[Depends(require_token)])
     def ml_train() -> Dict[str, Any]:
         with _open_store() as store:

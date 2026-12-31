@@ -125,7 +125,20 @@ CREATE TABLE IF NOT EXISTS browser_tabs (
     captured_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS browser_visits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT,
+    browser TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    title TEXT NOT NULL,
+    url TEXT NOT NULL,
+    visited_at TEXT NOT NULL,
+    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_activity_events_session ON activity_events(session_id);
+CREATE INDEX IF NOT EXISTS idx_browser_visits_visited ON browser_visits(visited_at);
+CREATE INDEX IF NOT EXISTS idx_browser_visits_domain ON browser_visits(domain);
 CREATE INDEX IF NOT EXISTS idx_activity_events_started ON activity_events(started_at);
 CREATE INDEX IF NOT EXISTS idx_app_transitions_session ON app_transitions(session_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started_at);
@@ -400,7 +413,20 @@ class SQLiteActivityStore:
     # Browser Tabs (Phase 5)
     # ------------------------------------------------------------------
     def replace_browser_tabs(self, browser: str, tabs: List[Dict[str, Any]]) -> int:
+        from urllib.parse import urlparse
+
         now = _utc_now_iso()
+        prev_urls = {
+            r["url"]
+            for r in self._conn.execute(
+                "SELECT url FROM browser_tabs WHERE browser = ?", (browser,)
+            ).fetchall()
+        }
+        latest_sess = self._conn.execute(
+            "SELECT id FROM sessions WHERE ended_at IS NULL ORDER BY started_at DESC LIMIT 1"
+        ).fetchone()
+        session_id = latest_sess["id"] if latest_sess is not None else None
+
         self._conn.execute("DELETE FROM browser_tabs WHERE browser = ?", (browser,))
         for tab in tabs:
             self._conn.execute(
@@ -417,6 +443,16 @@ class SQLiteActivityStore:
                     now,
                 ),
             )
+            # Log newly opened (or newly active) URLs into historical browser_visits
+            if tab["url"] not in prev_urls:
+                domain = (urlparse(tab["url"]).netloc or "").lower().lstrip("www.")
+                self._conn.execute(
+                    """
+                    INSERT INTO browser_visits (session_id, browser, domain, title, url, visited_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (session_id, browser, domain, tab["title"], tab["url"], now),
+                )
         self._conn.commit()
         return len(tabs)
 
@@ -434,6 +470,6 @@ class SQLiteActivityStore:
 
     def delete_history(self) -> None:
         """Delete all local activity, session, transition, browser tab, and snapshot records."""
-        for table in ("restore_logs", "workspace_snapshots", "browser_tabs", "app_transitions", "activity_events", "sessions"):
+        for table in ("restore_logs", "workspace_snapshots", "browser_visits", "browser_tabs", "app_transitions", "activity_events", "sessions"):
             self._conn.execute(f"DELETE FROM {table}")
         self._conn.commit()

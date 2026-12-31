@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
 
 import httpx
@@ -25,6 +26,75 @@ _NUMERICAL_QUERY_RE = re.compile(
     r"\b(how many|how much|total|count|sum|hours|minutes|seconds|top apps|most used)\b",
     re.IGNORECASE,
 )
+_OPEN_COUNT_RE = re.compile(
+    r"\bhow many times\b.*?\b(?:open(?:ed)?|visit(?:ed)?|use[d]?)\s+([a-zA-Z0-9._-]+)",
+    re.IGNORECASE,
+)
+_DATE_ACTIVITY_RE = re.compile(
+    r"\b(what did i do|summary|work|activity|sessions?)\b",
+    re.IGNORECASE,
+)
+_MONTHS = {
+    "jan": 1, "january": 1,
+    "feb": 2, "february": 2,
+    "mar": 3, "march": 3,
+    "apr": 4, "april": 4,
+    "may": 5,
+    "jun": 6, "june": 6,
+    "jul": 7, "july": 7,
+    "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10,
+    "nov": 11, "november": 11,
+    "dec": 12, "december": 12,
+}
+
+
+def extract_date_from_query(query: str, reference_now: Optional[datetime] = None) -> Optional[str]:
+    """Parse YYYY-MM-DD, '30 December', 'December 30', 'today', or 'yesterday'."""
+    now = reference_now or datetime.now(timezone.utc)
+    q = query.strip()
+
+    if re.search(r"\btoday\b", q, re.IGNORECASE):
+        return now.strftime("%Y-%m-%d")
+    if re.search(r"\byesterday\b", q, re.IGNORECASE):
+        return (now - timedelta(days=1)).strftime("%Y-%m-%d")
+
+    iso = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", q)
+    if iso:
+        return iso.group(1)
+
+    # e.g. "30 December" or "30 Dec 2026"
+    m1 = re.search(
+        r"\b(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]+)(?:\s+(\d{4}))?\b",
+        q,
+        re.IGNORECASE,
+    )
+    if m1 and m1.group(2).lower() in _MONTHS:
+        day = int(m1.group(1))
+        month = _MONTHS[m1.group(2).lower()]
+        year = int(m1.group(3)) if m1.group(3) else now.year
+        try:
+            return datetime(year, month, day).strftime("%Y-%m-%d")
+        except ValueError:
+            pass
+
+    # e.g. "December 30" or "Dec 30 2026"
+    m2 = re.search(
+        r"\b([A-Za-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b",
+        q,
+        re.IGNORECASE,
+    )
+    if m2 and m2.group(1).lower() in _MONTHS:
+        month = _MONTHS[m2.group(1).lower()]
+        day = int(m2.group(2))
+        year = int(m2.group(3)) if m2.group(3) else now.year
+        try:
+            return datetime(year, month, day).strftime("%Y-%m-%d")
+        except ValueError:
+            pass
+
+    return None
 
 
 @dataclass
@@ -288,6 +358,152 @@ class WorkspaceRAGAssistant:
             "sources": sources,
         }
 
+    @staticmethod
+    def _answer_open_count_sql(
+        store: SQLiteActivityStore,
+        target: str,
+        *,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        like_pat = f"%{target}%"
+        bv_clauses = ["(LOWER(domain) LIKE ? OR LOWER(title) LIKE ? OR LOWER(url) LIKE ?)"]
+        bv_params: List[Any] = [like_pat, like_pat, like_pat]
+        if start_date:
+            bv_clauses.append("visited_at >= ?")
+            bv_params.append(start_date)
+        if end_date:
+            bv_clauses.append("visited_at <= ?")
+            bv_params.append(end_date if "T" in end_date else f"{end_date}T23:59:59.999999+00:00")
+
+        bv_rows = store._conn.execute(
+            f"SELECT session_id, domain, title, url, visited_at FROM browser_visits WHERE {' AND '.join(bv_clauses)} ORDER BY visited_at DESC",
+            bv_params,
+        ).fetchall()
+
+        ev_clauses = ["(LOWER(e.app_name) LIKE ? OR LOWER(COALESCE(e.window_title, '')) LIKE ?)"]
+        ev_params: List[Any] = [like_pat, like_pat]
+        if start_date:
+            ev_clauses.append("e.started_at >= ?")
+            ev_params.append(start_date)
+        if end_date:
+            ev_clauses.append("e.started_at <= ?")
+            ev_params.append(end_date if "T" in end_date else f"{end_date}T23:59:59.999999+00:00")
+
+        ev_rows = store._conn.execute(
+            f"""
+            SELECT e.session_id, e.app_name, e.window_title, e.started_at
+            FROM activity_events e
+            WHERE {' AND '.join(ev_clauses)}
+            ORDER BY e.started_at DESC
+            """,
+            ev_params,
+        ).fetchall()
+
+        total_opens = len(bv_rows) if bv_rows else len(ev_rows)
+        if total_opens == 0:
+            return {
+                "mode": "sql",
+                "status": "insufficient_evidence",
+                "answer": f"Insufficient evidence: no recorded opens or visits matching '{target}'.",
+                "metrics": {"target": target, "browser_visits": 0, "activity_events": 0},
+                "sources": [],
+            }
+
+        sources = [
+            {
+                "session_id": r["session_id"] or "unassigned",
+                "started_at": r["visited_at"],
+                "snippet": f"{r['domain']} — {r['title']}",
+                "link": f"/sessions/{r['session_id']}" if r["session_id"] else "/live",
+            }
+            for r in bv_rows[:5]
+        ] or [
+            {
+                "session_id": r["session_id"] or "unassigned",
+                "started_at": r["started_at"],
+                "snippet": f"{r['app_name']} — {r['window_title']}",
+                "link": f"/sessions/{r['session_id']}" if r["session_id"] else "/live",
+            }
+            for r in ev_rows[:5]
+        ]
+        return {
+            "mode": "sql",
+            "status": "ok",
+            "answer": (
+                f"Measured SQL count for '{target}': {len(bv_rows)} recorded browser visit(s) "
+                f"and {len(ev_rows)} matching foreground window event(s)."
+            ),
+            "metrics": {
+                "target": target,
+                "browser_visits": len(bv_rows),
+                "activity_events": len(ev_rows),
+            },
+            "sources": sources,
+        }
+
+    @staticmethod
+    def _answer_date_summary(
+        store: SQLiteActivityStore,
+        *,
+        target_date: str,
+        project: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        docs = WorkspaceRAGAssistant.build_session_docs(
+            store,
+            start_date=target_date,
+            end_date=target_date,
+            project=project,
+        )
+        visits = store._conn.execute(
+            """
+            SELECT domain, title, visited_at
+            FROM browser_visits
+            WHERE visited_at >= ? AND visited_at <= ?
+            ORDER BY visited_at ASC
+            """,
+            (target_date, f"{target_date}T23:59:59.999999+00:00"),
+        ).fetchall()
+
+        if not docs and not visits:
+            return {
+                "mode": "rag",
+                "status": "insufficient_evidence",
+                "answer": f"Insufficient evidence: no activity or browser visits were recorded on {target_date}.",
+                "sources": [],
+            }
+
+        domains = sorted({v["domain"] for v in visits if v["domain"]})
+        total_active = sum(d.active_seconds for d in docs)
+        projects = sorted({d.primary_project for d in docs})
+        apps = sorted({app for d in docs for app in d.apps})
+
+        answer = (
+            f"On {target_date}, FlowBack recorded {len(docs)} session(s) totaling "
+            f"{round(total_active / 60.0, 1)} active minute(s). "
+            f"Projects: {', '.join(projects) or 'none'}. "
+            f"Apps: {', '.join(apps) or 'none'}. "
+            f"Websites visited: {', '.join(domains) or 'none'}."
+        )
+        sources = [
+            {
+                "session_id": d.session_id,
+                "started_at": d.started_at,
+                "primary_project": d.primary_project,
+                "snippet": d.text,
+                "link": f"/sessions/{d.session_id}",
+            }
+            for d in docs
+        ]
+        return {
+            "mode": "rag",
+            "status": "ok",
+            "answer": answer,
+            "date": target_date,
+            "websites": domains,
+            "sources": sources,
+        }
+
     def ask(
         self,
         store: SQLiteActivityStore,
@@ -309,19 +525,42 @@ class WorkspaceRAGAssistant:
                 "sources": [],
             }
 
+        parsed_date = extract_date_from_query(clean_q)
+        eff_start = start_date or parsed_date
+        eff_end = end_date or parsed_date
+
+        # 1. Specific app/website open count ("how many times did I open YouTube?")
+        open_match = _OPEN_COUNT_RE.search(clean_q)
+        if open_match:
+            target = open_match.group(1).strip().lower()
+            return self._answer_open_count_sql(
+                store,
+                target,
+                start_date=eff_start,
+                end_date=eff_end,
+            )
+
+        # 2. Specific date activity brief ("what did I do on 30 December?")
+        if parsed_date and _DATE_ACTIVITY_RE.search(clean_q):
+            return self._answer_date_summary(
+                store,
+                target_date=parsed_date,
+                project=project,
+            )
+
         if _NUMERICAL_QUERY_RE.search(clean_q):
             return self._answer_numerical_sql(
                 store,
                 clean_q,
-                start_date=start_date,
-                end_date=end_date,
+                start_date=eff_start,
+                end_date=eff_end,
                 project=project,
             )
 
         docs = self.build_session_docs(
             store,
-            start_date=start_date,
-            end_date=end_date,
+            start_date=eff_start,
+            end_date=eff_end,
             project=project,
         )
         if not docs:

@@ -281,6 +281,151 @@ class MLEngine:
             "recommended_workspace": recommended_workspace,
         }
 
+    @staticmethod
+    def get_behavior_insights(
+        store: SQLiteActivityStore,
+        *,
+        gaming_warning_hours: float = 4.0,
+        daily_app_warning_hours: float = 6.0,
+    ) -> Dict[str, Any]:
+        """Compute measured time-distribution insights, where user left off, and overuse alerts."""
+        rows = store._conn.execute(
+            """
+            SELECT e.app_name,
+                   COALESCE(a.category, 'uncategorized') AS category,
+                   e.project_path,
+                   e.window_title,
+                   e.started_at,
+                   e.duration_seconds,
+                   e.is_active
+            FROM activity_events e
+            LEFT JOIN apps a ON e.app_id = a.id
+            LEFT JOIN sessions s ON e.session_id = s.id
+            WHERE e.is_measured = 1 AND COALESCE(s.is_synthetic, 0) = 0
+            ORDER BY e.started_at ASC
+            """
+        ).fetchall()
+
+        last_session = store._conn.execute(
+            """
+            SELECT id, started_at, ended_at, active_seconds, idle_seconds, primary_project
+            FROM sessions
+            WHERE COALESCE(is_synthetic, 0) = 0
+            ORDER BY started_at DESC
+            LIMIT 1
+            """
+        ).fetchone()
+
+        recent_tabs = store.list_browser_tabs()[:8]
+
+        if not rows:
+            return {
+                "status": "data_insufficient",
+                "is_measured": True,
+                "message": "No measured activity recorded yet.",
+                "where_you_left_off": {
+                    "last_session": dict(last_session) if last_session else None,
+                    "recent_tabs": recent_tabs,
+                },
+                "top_categories": [],
+                "top_apps": [],
+                "usage_alerts": [],
+            }
+
+        df = pd.DataFrame([dict(r) for r in rows])
+        df["date"] = pd.to_datetime(df["started_at"], utc=True, errors="coerce").dt.strftime("%Y-%m-%d")
+        df["hour"] = pd.to_datetime(df["started_at"], utc=True, errors="coerce").dt.hour
+
+        cat_totals = (
+            df.groupby("category")["duration_seconds"]
+            .sum()
+            .sort_values(ascending=False)
+        )
+        total_sec = float(df["duration_seconds"].sum()) or 1.0
+        top_categories = [
+            {
+                "category": str(cat),
+                "total_seconds": round(float(sec), 2),
+                "hours": round(float(sec) / 3600.0, 2),
+                "share_pct": round(float(sec) / total_sec * 100.0, 1),
+            }
+            for cat, sec in cat_totals.items()
+        ]
+
+        app_totals = (
+            df.groupby(["app_name", "category"])["duration_seconds"]
+            .sum()
+            .sort_values(ascending=False)
+            .head(8)
+        )
+        top_apps = [
+            {
+                "app_name": str(app),
+                "category": str(cat),
+                "total_seconds": round(float(sec), 2),
+                "hours": round(float(sec) / 3600.0, 2),
+            }
+            for (app, cat), sec in app_totals.items()
+        ]
+
+        peak_hour = int(df.groupby("hour")["duration_seconds"].sum().idxmax())
+
+        alerts: List[Dict[str, Any]] = []
+        # Check daily gaming overuse (e.g. 6-10 hours gaming)
+        gaming_df = df[df["category"] == "gaming"]
+        if not gaming_df.empty:
+            for day, sec in gaming_df.groupby("date")["duration_seconds"].sum().items():
+                hrs = float(sec) / 3600.0
+                if hrs >= gaming_warning_hours:
+                    alerts.append(
+                        {
+                            "severity": "high" if hrs >= 6.0 else "warning",
+                            "type": "excessive_gaming",
+                            "date": str(day),
+                            "hours": round(hrs, 2),
+                            "message": (
+                                f"High gaming time detected on {day}: {round(hrs, 2)} hours "
+                                f"(threshold: {gaming_warning_hours}h). Consider taking a break or balancing focus work."
+                            ),
+                        }
+                    )
+
+        # Check single-app excessive daily duration
+        for (day, app, cat), sec in (
+            df.groupby(["date", "app_name", "category"])["duration_seconds"].sum().items()
+        ):
+            hrs = float(sec) / 3600.0
+            if cat != "development" and hrs >= daily_app_warning_hours:
+                alerts.append(
+                    {
+                        "severity": "warning",
+                        "type": "high_single_app_usage",
+                        "date": str(day),
+                        "app_name": str(app),
+                        "hours": round(hrs, 2),
+                        "message": f"Heavy usage of {app} on {day}: {round(hrs, 2)} hours.",
+                    }
+                )
+
+        last_ev = rows[-1]
+        return {
+            "status": "ok",
+            "is_measured": True,
+            "dominant_category": top_categories[0]["category"] if top_categories else None,
+            "peak_active_hour": peak_hour,
+            "top_categories": top_categories,
+            "top_apps": top_apps,
+            "usage_alerts": alerts,
+            "where_you_left_off": {
+                "last_session": dict(last_session) if last_session else None,
+                "last_app": last_ev["app_name"],
+                "last_window_title": last_ev["window_title"],
+                "last_project": last_ev["project_path"],
+                "last_seen_at": last_ev["started_at"],
+                "recent_tabs": recent_tabs,
+            },
+        }
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Train FlowBack local ML models from SQLite.")

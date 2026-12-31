@@ -196,7 +196,11 @@ export function MLView({ cfg, connected }: { cfg: LocalApiClientConfig; connecte
 
   async function refresh() {
     if (!connected) return;
-    setStatusData(await apiRequest(cfg, "/api/v1/ml/status"));
+    const [st, ins] = await Promise.all([
+      apiRequest<Record<string, unknown>>(cfg, "/api/v1/ml/status"),
+      apiRequest<Record<string, unknown>>(cfg, "/api/v1/ml/insights"),
+    ]);
+    setStatusData({ ...st, behavior_insights: ins });
   }
   async function train() {
     setStatusData(await apiRequest(cfg, "/api/v1/ml/train", { method: "POST" }));
@@ -293,7 +297,7 @@ export function AssistantView({ cfg, connected }: { cfg: LocalApiClientConfig; c
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Ask e.g. 'How many hours did I work?' or 'When did I edit FastAPI?'"
+            placeholder="Ask e.g. 'What did I do on 30 December?' or 'How many times did I open YouTube?'"
             className="flex-1 min-w-[260px] rounded-lg border border-[#E2DACB] bg-white px-3 py-2 text-sm"
           />
           <button onClick={ask} className="rounded-lg bg-[#D9541E] text-[#F3EEE3] px-4 py-2 text-sm font-semibold">
@@ -422,6 +426,22 @@ export function SettingsView({
     String(agentStatus?.capture_interval_seconds ?? 2)
   );
   const [notice, setNotice] = useState("");
+  const [updateStatus, setUpdateStatus] = useState("");
+
+  async function checkLatestRelease() {
+    setUpdateStatus("Checking GitHub Releases...");
+    try {
+      const res = await fetch("https://api.github.com/repos/isrujalpatel/FlowBack/releases/latest");
+      if (!res.ok) {
+        setUpdateStatus("No published release tags yet (push a v* tag to publish).");
+        return;
+      }
+      const data = (await res.json()) as { tag_name?: string; html_url?: string };
+      setUpdateStatus(`Latest release: ${data.tag_name || "unknown"} — ${data.html_url || ""}`);
+    } catch {
+      setUpdateStatus("Could not reach GitHub Releases (offline).");
+    }
+  }
 
   async function toggleConsent(nextVal: boolean) {
     await apiRequest(cfg, "/api/v1/agent/consent", {
@@ -530,6 +550,12 @@ export function SettingsView({
           <button onClick={deleteHistory} className="rounded-lg border border-red-600 text-red-700 px-4 py-2 text-sm font-medium">
             Delete All Local History
           </button>
+        </div>
+        <div className="pt-2 border-t border-[#E2DACB] flex flex-wrap items-center gap-3">
+          <button onClick={checkLatestRelease} className="rounded-lg border border-[#111111] px-3 py-1.5 text-xs font-medium">
+            Check for App Updates (GitHub Releases)
+          </button>
+          {updateStatus && <span className="text-xs text-[#5A544B]">{updateStatus}</span>}
         </div>
         {notice && <p className="text-xs text-[#D9541E] font-medium">{notice}</p>}
       </div>

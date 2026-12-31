@@ -80,6 +80,21 @@ function formatDuration(seconds: number): string {
   return hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`;
 }
 
+export interface InsightsResponse {
+  status: string;
+  dominant_category?: string | null;
+  peak_active_hour?: number;
+  top_categories: Array<{ category: string; hours: number; share_pct: number }>;
+  usage_alerts: Array<{ severity: string; type: string; date: string; hours: number; message: string }>;
+  where_you_left_off?: {
+    last_app?: string;
+    last_window_title?: string;
+    last_project?: string | null;
+    last_seen_at?: string;
+    recent_tabs?: Array<{ title: string; url: string }>;
+  };
+}
+
 export default function App() {
   const [page, setPage] = useState<PageId>("overview");
   const [demoMode, setDemoMode] = useState<boolean>(false);
@@ -87,6 +102,7 @@ export default function App() {
   const [connected, setConnected] = useState<boolean>(false);
   const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null);
   const [liveSummary, setLiveSummary] = useState<SummaryResponse | null>(null);
+  const [insights, setInsights] = useState<InsightsResponse | null>(null);
   const [liveEvents, setLiveEvents] = useState<LiveEventRow[]>([]);
   const [appsUsage, setAppsUsage] = useState<AppUsageRow[]>([]);
   const [projectsUsage, setProjectsUsage] = useState<ProjectUsageRow[]>([]);
@@ -101,12 +117,14 @@ export default function App() {
     const c: LocalApiClientConfig = { baseUrl: "http://127.0.0.1:8000", token: tok };
     setApiError("");
     try {
-      const [statusRes, sumRes] = await Promise.all([
+      const [statusRes, sumRes, insightsRes] = await Promise.all([
         apiRequest<AgentStatus>(c, "/api/v1/agent/status"),
         apiRequest<SummaryResponse>(c, "/api/v1/summary"),
+        apiRequest<InsightsResponse>(c, "/api/v1/ml/insights").catch(() => null),
       ]);
       setAgentStatus(statusRes);
       setLiveSummary(sumRes);
+      setInsights(insightsRes);
       setConnected(true);
     } catch (err) {
       setConnected(false);
@@ -297,6 +315,44 @@ export default function App() {
 
         {page === "overview" && (
           <div className="space-y-6">
+            {insights?.usage_alerts && insights.usage_alerts.length > 0 && (
+              <div className="rounded-2xl border border-[#D9541E] bg-[#D9541E]/10 p-4 space-y-1">
+                <h3 className="text-sm font-bold text-[#111111]">Usage Balance Alert</h3>
+                {insights.usage_alerts.map((al, idx) => (
+                  <p key={idx} className="text-sm text-[#111111]">
+                    • {al.message}
+                  </p>
+                ))}
+              </div>
+            )}
+
+            {insights?.where_you_left_off?.last_app && (
+              <div className="rounded-2xl border border-[#E2DACB] bg-[#FAF7F1] p-5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-[#111111]">Where You Left Off (Brief)</h3>
+                  <span className="text-xs text-[#D9541E] font-medium">
+                    Dominant: {insights.dominant_category || "—"}
+                  </span>
+                </div>
+                <p className="text-sm text-[#5A544B]">
+                  Last active in <strong className="text-[#111111]">{insights.where_you_left_off.last_app}</strong>
+                  {insights.where_you_left_off.last_window_title
+                    ? ` — ${insights.where_you_left_off.last_window_title}`
+                    : ""}
+                  {insights.where_you_left_off.last_project
+                    ? ` (Project: ${insights.where_you_left_off.last_project})`
+                    : ""}
+                </p>
+                {insights.where_you_left_off.recent_tabs &&
+                  insights.where_you_left_off.recent_tabs.length > 0 && (
+                    <p className="text-xs text-[#5A544B]">
+                      Recent tabs:{" "}
+                      {insights.where_you_left_off.recent_tabs.map((t) => t.title).join(" · ")}
+                    </p>
+                  )}
+              </div>
+            )}
+
             <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
               {[
                 { label: "Active Time", value: summary ? formatDuration(summary.active_seconds) : "—" },

@@ -26,6 +26,13 @@ DEFAULT_APP_CATEGORIES: Dict[str, str] = {
     "slack.exe": "communication",
     "teams.exe": "communication",
     "discord.exe": "communication",
+    "steam.exe": "gaming",
+    "epicgameslauncher.exe": "gaming",
+    "valorant.exe": "gaming",
+    "valorant-win64-shipping.exe": "gaming",
+    "minecraft.exe": "gaming",
+    "robloxplayerbeta.exe": "gaming",
+    "cs2.exe": "gaming",
 }
 
 
