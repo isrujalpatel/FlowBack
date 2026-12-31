@@ -35,4 +35,25 @@ class LocalAPIConfig:
             )
         if not self.api_token:
             env_token = os.getenv("FLOWBACK_LOCAL_TOKEN", "").strip()
-            self.api_token = env_token or secrets.token_urlsafe(32)
+            if env_token:
+                self.api_token = env_token
+            else:
+                self.api_token = self._load_or_create_persistent_token()
+
+    def _load_or_create_persistent_token(self) -> str:
+        token_file = self.db_path.parent / "local_token.txt"
+        try:
+            if token_file.exists():
+                existing = token_file.read_text(encoding="utf-8").strip()
+                if existing:
+                    return existing
+            token_file.parent.mkdir(parents=True, exist_ok=True)
+            generated = secrets.token_urlsafe(32)
+            token_file.write_text(generated, encoding="utf-8")
+            try:
+                os.chmod(token_file, 0o600)
+            except OSError:
+                pass
+            return generated
+        except OSError:
+            return secrets.token_urlsafe(32)

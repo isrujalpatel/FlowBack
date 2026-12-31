@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Activity,
   AppWindow,
@@ -13,7 +13,25 @@ import {
   Settings,
   ShieldAlert,
 } from "lucide-react";
-import { fetchLocalJson, type SummaryResponse } from "./api/client";
+import {
+  apiRequest,
+  readTauriLocalToken,
+  type AgentStatus,
+  type AppUsageRow,
+  type LocalApiClientConfig,
+  type ProjectUsageRow,
+  type SummaryResponse,
+} from "./api/client";
+import {
+  AssistantView,
+  MLView,
+  RecoveryView,
+  SettingsView,
+  SyncView,
+  type LiveEventRow,
+  type SessionRow,
+  type TransitionRow,
+} from "./components/SecondaryPages";
 
 type PageId =
   | "overview"
@@ -66,24 +84,104 @@ export default function App() {
   const [page, setPage] = useState<PageId>("overview");
   const [demoMode, setDemoMode] = useState<boolean>(false);
   const [token, setToken] = useState<string>("");
+  const [connected, setConnected] = useState<boolean>(false);
+  const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null);
   const [liveSummary, setLiveSummary] = useState<SummaryResponse | null>(null);
+  const [liveEvents, setLiveEvents] = useState<LiveEventRow[]>([]);
+  const [appsUsage, setAppsUsage] = useState<AppUsageRow[]>([]);
+  const [projectsUsage, setProjectsUsage] = useState<ProjectUsageRow[]>([]);
+  const [sessions, setSessions] = useState<SessionRow[]>([]);
+  const [transitions, setTransitions] = useState<TransitionRow[]>([]);
   const [apiError, setApiError] = useState<string>("");
+
+  const cfg: LocalApiClientConfig = { baseUrl: "http://127.0.0.1:8000", token };
+
+  const loadAllForToken = useCallback(async (tok: string) => {
+    if (!tok) return;
+    const c: LocalApiClientConfig = { baseUrl: "http://127.0.0.1:8000", token: tok };
+    setApiError("");
+    try {
+      const [statusRes, sumRes] = await Promise.all([
+        apiRequest<AgentStatus>(c, "/api/v1/agent/status"),
+        apiRequest<SummaryResponse>(c, "/api/v1/summary"),
+      ]);
+      setAgentStatus(statusRes);
+      setLiveSummary(sumRes);
+      setConnected(true);
+    } catch (err) {
+      setConnected(false);
+      setApiError(err instanceof Error ? err.message : "Could not reach Local API");
+    }
+  }, []);
+
+  // Auto-discover token via Tauri IPC when running inside desktop app
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const tauriToken = await readTauriLocalToken();
+      if (active && tauriToken) {
+        setToken(tauriToken);
+        await loadAllForToken(tauriToken);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [loadAllForToken]);
+
+  // Fetch page-specific data on navigation when connected
+  useEffect(() => {
+    if (!connected || !token) return;
+    const c: LocalApiClientConfig = { baseUrl: "http://127.0.0.1:8000", token };
+    if (page === "live") {
+      apiRequest<{ events: LiveEventRow[] }>(c, "/api/v1/activity/live")
+        .then((r) => setLiveEvents(r.events))
+        .catch(() => {});
+    } else if (page === "apps") {
+      apiRequest<{ apps: AppUsageRow[] }>(c, "/api/v1/analytics/apps")
+        .then((r) => setAppsUsage(r.apps))
+        .catch(() => {});
+    } else if (page === "projects") {
+      apiRequest<{ projects: ProjectUsageRow[] }>(c, "/api/v1/analytics/projects")
+        .then((r) => setProjectsUsage(r.projects))
+        .catch(() => {});
+    } else if (page === "sessions") {
+      Promise.all([
+        apiRequest<{ sessions: SessionRow[] }>(c, "/api/v1/sessions"),
+        apiRequest<{ transitions: TransitionRow[] }>(c, "/api/v1/transitions"),
+      ])
+        .then(([s, t]) => {
+          setSessions(s.sessions);
+          setTransitions(t.transitions);
+        })
+        .catch(() => {});
+    }
+  }, [page, connected, token]);
+
+  async function grantConsentNow() {
+    await apiRequest(cfg, "/api/v1/agent/consent", {
+      method: "POST",
+      body: JSON.stringify({ consent_given: true }),
+    });
+    await loadAllForToken(token);
+  }
+
+  async function downloadCsv() {
+    const res = await fetch(`${cfg.baseUrl}/api/v1/analytics/export.csv?granularity=daily`, {
+      headers: { "X-FlowBack-Token": cfg.token },
+    });
+    const text = await res.text();
+    const blob = new Blob([text], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "flowback-report.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 
   const summary: SummaryResponse | null = demoMode ? SYNTHETIC_DEMO : liveSummary;
   const maxAppSeconds = summary?.top_apps[0]?.total_seconds || 1;
-
-  async function handleConnectLocalApi() {
-    setApiError("");
-    try {
-      const data = await fetchLocalJson<SummaryResponse>(
-        { baseUrl: "http://127.0.0.1:8000", token },
-        "/api/v1/summary"
-      );
-      setLiveSummary(data);
-    } catch (err) {
-      setApiError(err instanceof Error ? err.message : "Could not reach Local API");
-    }
-  }
 
   return (
     <div className="min-h-screen flex bg-[#F3EEE3] text-[#111111]">
@@ -136,10 +234,10 @@ export default function App() {
               className="w-full rounded-md bg-white/10 border border-white/15 px-2.5 py-1.5 text-xs text-[#F3EEE3] placeholder:text-[#F3EEE3]/40 focus:outline-none focus:border-[#D9541E]"
             />
             <button
-              onClick={handleConnectLocalApi}
+              onClick={() => loadAllForToken(token)}
               className="w-full rounded-md bg-[#D9541E] hover:bg-[#B84314] text-[#F3EEE3] font-medium py-1.5 transition"
             >
-              Connect 127.0.0.1:8000
+              {connected ? "Refresh 127.0.0.1:8000" : "Connect 127.0.0.1:8000"}
             </button>
             {apiError && <p className="text-[11px] text-[#D9541E]">{apiError}</p>}
           </div>
@@ -148,6 +246,24 @@ export default function App() {
 
       {/* Cream Main Canvas */}
       <main className="flex-1 p-8 overflow-y-auto">
+        {connected && agentStatus && !agentStatus.consent_given && (
+          <div className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#D9541E] bg-[#FAF7F1] p-4">
+            <div className="text-sm">
+              <strong className="text-[#111111]">Monitoring Consent Required:</strong>{" "}
+              <span className="text-[#5A544B]">
+                FlowBack tracks active windows, idle time, and supported workspace paths locally.
+                It never captures keystrokes, passwords, private browsing, or screenshots.
+              </span>
+            </div>
+            <button
+              onClick={grantConsentNow}
+              className="rounded-lg bg-[#D9541E] text-[#F3EEE3] px-4 py-2 text-xs font-semibold"
+            >
+              Enable Monitoring
+            </button>
+          </div>
+        )}
+
         {demoMode && (
           <div className="mb-6 flex items-center gap-2 rounded-xl border border-[#D9541E]/40 bg-[#D9541E]/10 px-4 py-3 text-sm text-[#111111]">
             <ShieldAlert className="w-4 h-4 shrink-0 text-[#D9541E]" />
@@ -171,8 +287,10 @@ export default function App() {
             <Clock className="w-3.5 h-3.5 text-[#D9541E]" />
             {demoMode
               ? "Synthetic Preview"
-              : liveSummary
-                ? "Connected: 127.0.0.1:8000"
+              : connected
+                ? agentStatus?.paused
+                  ? "Connected (Paused)"
+                  : "Connected: 127.0.0.1:8000"
                 : "Offline / Waiting for Local API"}
           </span>
         </header>
@@ -214,20 +332,17 @@ export default function App() {
               {summary && summary.top_apps.length > 0 ? (
                 <ul className="space-y-3">
                   {summary.top_apps.map((row) => {
-                    const pct = Math.max(6, Math.round((row.total_seconds / maxAppSeconds) * 100));
+                    const pct = Math.max(6, Math.round(((row.total_seconds || 0) / maxAppSeconds) * 100));
                     return (
                       <li key={row.app_name} className="space-y-1.5">
                         <div className="flex items-center justify-between text-sm">
                           <span className="font-mono font-medium text-[#111111]">{row.app_name}</span>
                           <span className="text-[#5A544B]">
-                            {formatDuration(row.total_seconds)} · {row.event_count} events
+                            {formatDuration(row.total_seconds || 0)} · {row.event_count} events
                           </span>
                         </div>
                         <div className="h-2 w-full rounded-full bg-[#E2DACB] overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-[#D9541E]"
-                            style={{ width: `${pct}%` }}
-                          />
+                          <div className="h-full rounded-full bg-[#D9541E]" style={{ width: `${pct}%` }} />
                         </div>
                       </li>
                     );
@@ -235,35 +350,116 @@ export default function App() {
                 </ul>
               ) : (
                 <p className="text-sm text-[#5A544B]">
-                  Paste your local API token in the sidebar to load measured SQLite data, or toggle{" "}
-                  <strong className="text-[#111111]">Demo Mode (Synthetic)</strong> to preview the layout.
+                  Connect to <code>127.0.0.1:8000</code> or toggle{" "}
+                  <strong className="text-[#111111]">Demo Mode (Synthetic)</strong> to preview.
                 </p>
               )}
             </div>
           </div>
         )}
 
-        {page === "ml" && (
-          <div className="rounded-2xl border border-[#E2DACB] bg-[#FAF7F1] p-6">
-            <h3 className="text-base font-semibold text-[#111111] mb-2">Data-Insufficient State</h3>
-            <p className="text-sm text-[#5A544B]">
-              FlowBack never fabricates predictions or model metrics. Random Forest and Isolation
-              Forest models activate in Phase 8 once enough real historical activity records exist.
-            </p>
+        {page === "live" && (
+          <div className="rounded-2xl border border-[#E2DACB] bg-[#FAF7F1] p-5 space-y-2">
+            {liveEvents.length === 0 ? (
+              <p className="text-sm text-[#5A544B]">No recorded live events yet.</p>
+            ) : (
+              liveEvents.map((ev) => (
+                <div key={ev.id} className="flex flex-wrap justify-between border-b border-[#E2DACB] pb-2 text-sm last:border-0">
+                  <div>
+                    <span className="font-mono font-semibold mr-2">{ev.app_name}</span>
+                    <span className="text-[#5A544B]">{ev.window_title || "(no title)"}</span>
+                  </div>
+                  <span className="text-xs text-[#5A544B]">
+                    {ev.is_active ? "Active" : "Idle"} · {new Date(ev.started_at).toLocaleTimeString()}
+                  </span>
+                </div>
+              ))
+            )}
           </div>
         )}
 
-        {page !== "overview" && page !== "ml" && (
-          <div className="rounded-2xl border border-[#E2DACB] bg-[#FAF7F1] p-6">
-            <h3 className="text-base font-semibold text-[#111111] mb-2">
-              {NAV_ITEMS.find((n) => n.id === page)?.label}
-            </h3>
-            <p className="text-sm text-[#5A544B]">
-              Styled with the Cream (<code>#F3EEE3</code>), Ink Black (<code>#111111</code>), and
-              Burnt Orange (<code>#D9541E</code>) palette. Real data populates as each phase is
-              enabled.
-            </p>
+        {page === "apps" && (
+          <div className="rounded-2xl border border-[#E2DACB] bg-[#FAF7F1] p-5 space-y-2">
+            {appsUsage.length === 0 ? (
+              <p className="text-sm text-[#5A544B]">No measured application usage yet.</p>
+            ) : (
+              appsUsage.map((a) => (
+                <div key={`${a.app_name}-${a.category}`} className="flex justify-between border-b border-[#E2DACB] pb-2 text-sm last:border-0">
+                  <span>
+                    <strong className="font-mono">{a.app_name}</strong>{" "}
+                    <span className="text-xs text-[#D9541E]">({a.category || "uncategorized"})</span>
+                  </span>
+                  <span className="text-[#5A544B]">
+                    {formatDuration((a.active_seconds || 0) + (a.idle_seconds || 0))} · {a.event_count} events
+                  </span>
+                </div>
+              ))
+            )}
           </div>
+        )}
+
+        {page === "projects" && (
+          <div className="rounded-2xl border border-[#E2DACB] bg-[#FAF7F1] p-5 space-y-2">
+            {projectsUsage.length === 0 ? (
+              <p className="text-sm text-[#5A544B]">No project activity recorded yet.</p>
+            ) : (
+              projectsUsage.map((p) => (
+                <div key={p.project_path} className="flex justify-between border-b border-[#E2DACB] pb-2 text-sm last:border-0">
+                  <span className="font-medium">{p.project_path}</span>
+                  <span className="text-[#5A544B]">
+                    {formatDuration(p.active_seconds || 0)} · {p.event_count} events
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {page === "sessions" && (
+          <div className="space-y-4">
+            <div className="flex justify-end">
+              {connected && (
+                <button
+                  onClick={downloadCsv}
+                  className="rounded-lg bg-[#D9541E] text-[#F3EEE3] px-4 py-2 text-xs font-semibold"
+                >
+                  Export CSV Report
+                </button>
+              )}
+            </div>
+            <div className="rounded-2xl border border-[#E2DACB] bg-[#FAF7F1] p-5 space-y-2">
+              <h3 className="font-semibold text-sm mb-2">Sessions ({sessions.length})</h3>
+              {sessions.map((s) => (
+                <div key={s.id} className="flex justify-between border-b border-[#E2DACB] pb-2 text-sm last:border-0">
+                  <span>{s.primary_project || "Unassigned"} · {new Date(s.started_at).toLocaleString()}</span>
+                  <span className="text-[#5A544B]">Active {formatDuration(s.active_seconds)}</span>
+                </div>
+              ))}
+              {transitions.length > 0 && (
+                <div className="pt-4">
+                  <h4 className="font-semibold text-xs text-[#5A544B] mb-2">Recent App Transitions</h4>
+                  {transitions.slice(0, 10).map((t) => (
+                    <div key={t.id} className="text-xs font-mono text-[#5A544B]">
+                      {t.from_app} → {t.to_app}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {page === "recovery" && <RecoveryView cfg={cfg} connected={connected} />}
+        {page === "ml" && <MLView cfg={cfg} connected={connected} />}
+        {page === "assistant" && <AssistantView cfg={cfg} connected={connected} />}
+        {page === "sync" && <SyncView cfg={cfg} connected={connected} />}
+        {page === "settings" && (
+          <SettingsView
+            cfg={cfg}
+            connected={connected}
+            agentStatus={agentStatus}
+            onReloadStatus={() => loadAllForToken(token)}
+          />
         )}
       </main>
     </div>

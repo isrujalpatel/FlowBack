@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import secrets
+import sys
 from typing import Any, Dict, List, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from agent.config import DEFAULT_EXCLUDED_APPS
 from agent.privacy import sanitize_window_title
 from agent.recovery import _is_safe_http_url, RecoveryManager
 from agent.snapshots import SnapshotManager
@@ -74,6 +76,19 @@ class AssistantAskPayload(BaseModel):
     top_k: int = Field(default=3, ge=1, le=10)
     use_ollama: bool = False
     ollama_model: str = "llama3.2"
+
+
+class AgentConsentPayload(BaseModel):
+    consent_given: bool
+
+
+class AgentPausePayload(BaseModel):
+    paused: bool
+
+
+class AgentPreferencesPayload(BaseModel):
+    capture_interval_seconds: float = Field(default=2.0, ge=0.5, le=60.0)
+    excluded_apps: List[str] = Field(default_factory=list)
 
 
 def _build_synthetic_demo_overview() -> Dict[str, Any]:
@@ -505,5 +520,45 @@ def create_app(config: Optional[LocalAPIConfig] = None) -> FastAPI:
                 use_ollama=payload.use_ollama,
                 ollama_model=payload.ollama_model,
             )
+
+    # ------------------------------------------------------------------
+    # First-Run Consent & Agent Control
+    # ------------------------------------------------------------------
+    @app.get("/api/v1/agent/status", dependencies=[Depends(require_token)])
+    def get_agent_status() -> Dict[str, Any]:
+        with _open_store() as store:
+            consent = bool(store.get_setting("monitoring_consent", False))
+            paused = bool(store.get_setting("monitoring_paused", False))
+            interval = float(store.get_setting("capture_interval_seconds", 2.0))
+            excluded = store.get_setting("excluded_apps", list(DEFAULT_EXCLUDED_APPS))
+        return {
+            "consent_given": consent,
+            "paused": paused,
+            "capture_interval_seconds": interval,
+            "excluded_apps": excluded,
+            "platform": sys.platform,
+        }
+
+    @app.post("/api/v1/agent/consent", dependencies=[Depends(require_token)])
+    def set_agent_consent(payload: AgentConsentPayload) -> Dict[str, Any]:
+        with _open_store() as store:
+            store.set_setting("monitoring_consent", payload.consent_given)
+        return {"consent_given": payload.consent_given}
+
+    @app.post("/api/v1/agent/pause", dependencies=[Depends(require_token)])
+    def set_agent_pause(payload: AgentPausePayload) -> Dict[str, Any]:
+        with _open_store() as store:
+            store.set_setting("monitoring_paused", payload.paused)
+        return {"paused": payload.paused}
+
+    @app.put("/api/v1/agent/preferences", dependencies=[Depends(require_token)])
+    def set_agent_preferences(payload: AgentPreferencesPayload) -> Dict[str, Any]:
+        with _open_store() as store:
+            store.set_setting("capture_interval_seconds", payload.capture_interval_seconds)
+            store.set_setting("excluded_apps", payload.excluded_apps)
+        return {
+            "capture_interval_seconds": payload.capture_interval_seconds,
+            "excluded_apps": payload.excluded_apps,
+        }
 
     return app
