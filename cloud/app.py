@@ -2,15 +2,28 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
 from typing import Any, Dict, List, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+import httpx
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from cloud.auth import AuthenticatedUser, TokenVerifier, build_auth_dependency
 from cloud.store import CloudRepository, SupabaseRestRepository
+
+
+class AIParseIntentPayload(BaseModel):
+    query: str
+    today: Optional[str] = None
+
+
+class AISynthesizePayload(BaseModel):
+    query: str
+    evidence: Dict[str, Any] = Field(default_factory=dict)
 
 
 class DeviceRegisterPayload(BaseModel):
@@ -158,5 +171,68 @@ def create_cloud_app(
     def delete_account_data(user: AuthenticatedUser = Depends(require_user)) -> Dict[str, Any]:
         deleted = _get_repo().delete_user_data(user.user_id, user.access_token)
         return {"deleted": True, "summary": deleted}
+
+    # ------------------------------------------------------------------
+    # Hybrid Gemini AI Proxy (uses Render's secret GEMINI_API_KEY env var)
+    # ------------------------------------------------------------------
+    def _optional_or_required_ai_user(authorization: Optional[str] = Header(default=None)) -> Optional[AuthenticatedUser]:
+        require_auth = os.getenv("AI_PROXY_REQUIRE_AUTH", "true").lower() != "false"
+        if not require_auth and not authorization:
+            return None
+        return require_user(authorization)
+
+    @app.post("/api/v1/ai/parse-intent")
+    def ai_parse_intent(
+        payload: AIParseIntentPayload,
+        _user: Optional[AuthenticatedUser] = Depends(_optional_or_required_ai_user),
+    ) -> Dict[str, Any]:
+        api_key = os.getenv("GEMINI_API_KEY", "").strip()
+        if not api_key:
+            raise HTTPException(status_code=503, detail="GEMINI_API_KEY is not configured on cloud server.")
+        model = os.getenv("GEMINI_MODEL", "gemini-2.0-flash").strip() or "gemini-2.0-flash"
+        ref_date = payload.today or ""
+        prompt = (
+            f"Today is {ref_date}. Convert the user's PC-activity question into strict JSON with keys:\n"
+            '  "intent": one of "count_app_or_site", "date_summary", "numerical_total", "semantic_search"\n'
+            '  "target": app or website name if mentioned (e.g. "chrome", "edge", "youtube", "vscode"), else null\n'
+            '  "date": "YYYY-MM-DD" if a specific date/today/yesterday is mentioned, else null\n'
+            "Return ONLY valid JSON, no markdown.\n\n"
+            f"Question: {payload.query}"
+        )
+        res = httpx.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+            json={"contents": [{"parts": [{"text": prompt}]}]},
+            timeout=12.0,
+        )
+        res.raise_for_status()
+        text = res.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE).strip()
+        return {"parsed": json.loads(text)}
+
+    @app.post("/api/v1/ai/synthesize")
+    def ai_synthesize(
+        payload: AISynthesizePayload,
+        _user: Optional[AuthenticatedUser] = Depends(_optional_or_required_ai_user),
+    ) -> Dict[str, Any]:
+        api_key = os.getenv("GEMINI_API_KEY", "").strip()
+        if not api_key:
+            raise HTTPException(status_code=503, detail="GEMINI_API_KEY is not configured on cloud server.")
+        model = os.getenv("GEMINI_MODEL", "gemini-2.0-flash").strip() or "gemini-2.0-flash"
+        prompt = (
+            "You are FlowBack AI Assistant. Answer concisely using ONLY the measured SQLite "
+            "evidence JSON below. Never invent numbers, dates, apps, or URLs.\n\n"
+            f"Evidence JSON:\n{json.dumps(payload.evidence, ensure_ascii=False)}\n\n"
+            f"User Question: {payload.query}\nAnswer:"
+        )
+        res = httpx.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+            json={"contents": [{"parts": [{"text": prompt}]}]},
+            timeout=15.0,
+        )
+        res.raise_for_status()
+        text = res.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+        return {"answer": text}
 
     return app

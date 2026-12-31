@@ -215,6 +215,78 @@ class TestInsightsDateQueriesAndSiteCounts(unittest.TestCase):
             400,
         )
 
+    def test_assistant_gemini_key_config_never_leaks_secret(self) -> None:
+        r0 = self.client.get("/api/v1/assistant/config", headers=self.headers)
+        self.assertEqual(r0.status_code, 200)
+        self.assertFalse(r0.json()["has_gemini_key"])
+
+        r_save = self.client.post(
+            "/api/v1/assistant/config",
+            headers=self.headers,
+            json={"gemini_api_key": "fake-test-key-never-leak"},
+        )
+        self.assertEqual(r_save.status_code, 200)
+        self.assertTrue(r_save.json()["has_gemini_key"])
+
+        r1 = self.client.get("/api/v1/assistant/config", headers=self.headers)
+        self.assertTrue(r1.json()["has_gemini_key"])
+        self.assertNotIn("fake-test-key-never-leak", r1.text)
+
+    def test_cloud_ai_proxy_auth_and_local_cloud_config(self) -> None:
+        import os
+        from unittest.mock import patch
+        from cloud.app import create_cloud_app
+        from cloud.auth import AuthenticatedUser
+        from cloud.store import InMemoryCloudRepository
+
+        cloud_app = create_cloud_app(
+            repo=InMemoryCloudRepository(),
+            verifier=lambda tok: AuthenticatedUser(user_id="u1", access_token=tok),
+        )
+        cloud_client = TestClient(cloud_app)
+
+        # Requires Bearer JWT when AI_PROXY_REQUIRE_AUTH is default ('true')
+        self.assertEqual(
+            cloud_client.post("/api/v1/ai/parse-intent", json={"query": "Chrome"}).status_code,
+            401,
+        )
+
+        class _FakeResp:
+            def raise_for_status(self) -> None:
+                return None
+
+            def json(self) -> dict:
+                return {
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {"text": '{"intent": "count_app_or_site", "target": "chrome", "date": "2025-12-30"}'}
+                                ]
+                            }
+                        }
+                    ]
+                }
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-server-secret"}), patch(
+            "cloud.app.httpx.post", return_value=_FakeResp()
+        ):
+            r_ok = cloud_client.post(
+                "/api/v1/ai/parse-intent",
+                headers={"Authorization": "Bearer user-jwt"},
+                json={"query": "How many time I use Chrome on 30 Dec 2025", "today": "2026-12-31"},
+            )
+            self.assertEqual(r_ok.status_code, 200)
+            self.assertEqual(r_ok.json()["parsed"]["target"], "chrome")
+
+        r_cfg = self.client.post(
+            "/api/v1/cloud/config",
+            headers=self.headers,
+            json={"cloud_api_url": "https://flowback.example.com", "access_token": "jwt-123"},
+        )
+        self.assertEqual(r_cfg.status_code, 200)
+        self.assertTrue(r_cfg.json()["saved"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -204,7 +206,7 @@ def ollama_synthesize(
 ) -> Optional[str]:
     """Optional local Ollama synthesis grounded strictly in retrieved session snippets."""
     context_lines = [
-        f"- Session {s['session_id']} ({s['started_at']}): {s['snippet']}"
+        f"- Session {s['session_id']} ({s['started_at']}): {s.get('snippet', '')}"
         for s in sources
     ]
     prompt = (
@@ -220,6 +222,135 @@ def ollama_synthesize(
         )
         res.raise_for_status()
         return (res.json().get("response") or "").strip() or None
+    except Exception:
+        return None
+
+
+def gemini_extract_intent(
+    query: str,
+    api_key: str,
+    model: str = "gemini-2.0-flash",
+    today_iso: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Use Gemini REST API to convert natural language into structured SQLite filters."""
+    ref = today_iso or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    prompt = (
+        f"Today is {ref}. Convert the user's PC-activity question into strict JSON with keys:\n"
+        '  "intent": one of "count_app_or_site", "date_summary", "numerical_total", "semantic_search"\n'
+        '  "target": app or website name if mentioned (e.g. "chrome", "edge", "youtube", "vscode"), else null\n'
+        '  "date": "YYYY-MM-DD" if a specific date/today/yesterday is mentioned, else null\n'
+        "Return ONLY valid JSON, no markdown.\n\n"
+        f"Question: {query}"
+    )
+    try:
+        res = httpx.post(
+            url,
+            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+            json={"contents": [{"parts": [{"text": prompt}]}]},
+            timeout=12.0,
+        )
+        res.raise_for_status()
+        text = res.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE).strip()
+        data = json.loads(text)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def gemini_synthesize(
+    query: str,
+    base_result: Dict[str, Any],
+    api_key: str,
+    model: str = "gemini-2.0-flash",
+) -> Optional[str]:
+    """Ask Gemini to phrase a clear answer strictly grounded in retrieved SQLite data."""
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    evidence = json.dumps(
+        {
+            "metrics": base_result.get("metrics"),
+            "date": base_result.get("date"),
+            "websites": base_result.get("websites"),
+            "baseline_answer": base_result.get("answer"),
+            "details": (base_result.get("details") or [])[:12],
+            "sources": (base_result.get("sources") or [])[:8],
+        },
+        ensure_ascii=False,
+    )
+    prompt = (
+        "You are FlowBack AI Assistant. Answer the user's question concisely using ONLY the "
+        "measured SQLite evidence below. Never invent numbers, dates, apps, or URLs. "
+        "If status is insufficient_evidence, clearly say there is no recorded data.\n\n"
+        f"Evidence JSON:\n{evidence}\n\nUser Question: {query}\nAnswer:"
+    )
+    try:
+        res = httpx.post(
+            url,
+            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+            json={"contents": [{"parts": [{"text": prompt}]}]},
+            timeout=15.0,
+        )
+        res.raise_for_status()
+        text = res.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+        return text or None
+    except Exception:
+        return None
+
+
+def cloud_proxy_extract_intent(
+    query: str,
+    cloud_api_url: str,
+    access_token: str = "",
+    today_iso: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Call Render Cloud API /api/v1/ai/parse-intent so no Gemini key lives on client PCs."""
+    ref = today_iso or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    headers: Dict[str, str] = {"Content-Type": "application/json"}
+    if access_token:
+        headers["Authorization"] = f"Bearer {access_token}"
+    try:
+        res = httpx.post(
+            f"{cloud_api_url.rstrip('/')}/api/v1/ai/parse-intent",
+            headers=headers,
+            json={"query": query, "today": ref},
+            timeout=12.0,
+        )
+        res.raise_for_status()
+        parsed = res.json().get("parsed")
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        return None
+
+
+def cloud_proxy_synthesize(
+    query: str,
+    base_result: Dict[str, Any],
+    cloud_api_url: str,
+    access_token: str = "",
+) -> Optional[str]:
+    """Call Render Cloud API /api/v1/ai/synthesize grounded in retrieved SQLite evidence."""
+    headers: Dict[str, str] = {"Content-Type": "application/json"}
+    if access_token:
+        headers["Authorization"] = f"Bearer {access_token}"
+    evidence = {
+        "metrics": base_result.get("metrics"),
+        "date": base_result.get("date"),
+        "websites": base_result.get("websites"),
+        "baseline_answer": base_result.get("answer"),
+        "details": (base_result.get("details") or [])[:12],
+        "sources": (base_result.get("sources") or [])[:8],
+    }
+    try:
+        res = httpx.post(
+            f"{cloud_api_url.rstrip('/')}/api/v1/ai/synthesize",
+            headers=headers,
+            json={"query": query, "evidence": evidence},
+            timeout=15.0,
+        )
+        res.raise_for_status()
+        ans = (res.json().get("answer") or "").strip()
+        return ans or None
     except Exception:
         return None
 
@@ -586,6 +717,10 @@ class WorkspaceRAGAssistant:
         top_k: int = 3,
         use_ollama: bool = False,
         ollama_model: str = "llama3.2",
+        gemini_api_key: Optional[str] = None,
+        gemini_model: str = "gemini-2.0-flash",
+        cloud_api_url: Optional[str] = None,
+        cloud_access_token: Optional[str] = None,
     ) -> Dict[str, Any]:
         clean_q = query.strip()
         if not clean_q:
@@ -596,36 +731,94 @@ class WorkspaceRAGAssistant:
                 "sources": [],
             }
 
-        parsed_date = extract_date_from_query(clean_q)
+        eff_cloud_url = (
+            cloud_api_url
+            or store.get_setting("cloud_api_url", "")
+            or os.getenv("FLOWBACK_CLOUD_API_URL", "")
+        ).strip()
+        eff_cloud_tok = (
+            cloud_access_token
+            or store.get_setting("cloud_access_token", "")
+        ).strip()
+        eff_gemini_key = (
+            gemini_api_key
+            or store.get_setting("gemini_api_key", "")
+            or os.getenv("GEMINI_API_KEY", "")
+        ).strip()
+
+        intent_info = None
+        engine_used = "local_sql_rag"
+        if eff_cloud_url:
+            intent_info = cloud_proxy_extract_intent(clean_q, eff_cloud_url, eff_cloud_tok)
+            if intent_info is not None:
+                engine_used = "hybrid_gemini_cloud"
+        if intent_info is None and eff_gemini_key:
+            intent_info = gemini_extract_intent(clean_q, eff_gemini_key, model=gemini_model)
+            if intent_info is not None:
+                engine_used = "hybrid_gemini"
+
+        parsed_date = (intent_info or {}).get("date") or extract_date_from_query(clean_q)
         eff_start = start_date or parsed_date
         eff_end = end_date or parsed_date
 
-        # 1. Specific app/website open count ("how many times did I open YouTube?")
+        def _finalize(result: Dict[str, Any]) -> Dict[str, Any]:
+            result["engine"] = engine_used
+            if result.get("status") == "ok":
+                if eff_cloud_url and engine_used == "hybrid_gemini_cloud":
+                    phrased = cloud_proxy_synthesize(clean_q, result, eff_cloud_url, eff_cloud_tok)
+                    if phrased:
+                        result["answer"] = phrased
+                elif eff_gemini_key:
+                    phrased = gemini_synthesize(clean_q, result, eff_gemini_key, model=gemini_model)
+                    if phrased:
+                        result["answer"] = phrased
+                        result["engine"] = "hybrid_gemini"
+            return result
+
+        # 1. Specific app/website open count (Gemini intent OR regex)
+        gemini_intent = (intent_info or {}).get("intent")
+        gemini_target = (intent_info or {}).get("target")
         open_match = _OPEN_COUNT_RE.search(clean_q)
+
+        if gemini_intent == "count_app_or_site" and gemini_target:
+            return _finalize(
+                self._answer_open_count_sql(
+                    store,
+                    str(gemini_target).strip().lower(),
+                    start_date=eff_start,
+                    end_date=eff_end,
+                )
+            )
         if open_match:
             target = open_match.group(1).strip().lower()
-            return self._answer_open_count_sql(
-                store,
-                target,
-                start_date=eff_start,
-                end_date=eff_end,
+            return _finalize(
+                self._answer_open_count_sql(
+                    store,
+                    target,
+                    start_date=eff_start,
+                    end_date=eff_end,
+                )
             )
 
         # 2. Specific date activity brief ("what did I do on 30 December?")
-        if parsed_date and _DATE_ACTIVITY_RE.search(clean_q):
-            return self._answer_date_summary(
-                store,
-                target_date=parsed_date,
-                project=project,
+        if parsed_date and (gemini_intent == "date_summary" or _DATE_ACTIVITY_RE.search(clean_q)):
+            return _finalize(
+                self._answer_date_summary(
+                    store,
+                    target_date=parsed_date,
+                    project=project,
+                )
             )
 
-        if _NUMERICAL_QUERY_RE.search(clean_q):
-            return self._answer_numerical_sql(
-                store,
-                clean_q,
-                start_date=eff_start,
-                end_date=eff_end,
-                project=project,
+        if gemini_intent == "numerical_total" or _NUMERICAL_QUERY_RE.search(clean_q):
+            return _finalize(
+                self._answer_numerical_sql(
+                    store,
+                    clean_q,
+                    start_date=eff_start,
+                    end_date=eff_end,
+                    project=project,
+                )
             )
 
         docs = self.build_session_docs(

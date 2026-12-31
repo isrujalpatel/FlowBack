@@ -81,6 +81,13 @@ class AssistantAskPayload(BaseModel):
     top_k: int = Field(default=3, ge=1, le=10)
     use_ollama: bool = False
     ollama_model: str = "llama3.2"
+    cloud_api_url: Optional[str] = None
+    cloud_access_token: Optional[str] = None
+
+
+class CloudConnectionPayload(BaseModel):
+    cloud_api_url: str
+    access_token: str = ""
 
 
 class AgentConsentPayload(BaseModel):
@@ -99,6 +106,11 @@ class AgentPreferencesPayload(BaseModel):
 class OpenResourcePayload(BaseModel):
     resource_type: str = Field(pattern="^(url|path)$")
     target: str
+
+
+class AssistantConfigPayload(BaseModel):
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.0-flash"
 
 
 def _build_synthetic_demo_overview() -> Dict[str, Any]:
@@ -389,7 +401,18 @@ def create_app(config: Optional[LocalAPIConfig] = None) -> FastAPI:
     def flush_sync_queue(payload: LocalSyncFlushPayload) -> Dict[str, Any]:
         sender = make_http_sync_sender(payload.cloud_api_url, payload.access_token)
         with _open_store() as store:
+            store.set_setting("cloud_api_url", payload.cloud_api_url.strip())
+            if payload.access_token.strip():
+                store.set_setting("cloud_access_token", payload.access_token.strip())
             return OfflineSyncQueue.flush(store, sender)
+
+    @app.post("/api/v1/cloud/config", dependencies=[Depends(require_token)])
+    def save_cloud_connection(payload: CloudConnectionPayload) -> Dict[str, Any]:
+        with _open_store() as store:
+            store.set_setting("cloud_api_url", payload.cloud_api_url.strip())
+            if payload.access_token.strip():
+                store.set_setting("cloud_access_token", payload.access_token.strip())
+        return {"saved": True, "cloud_api_url": payload.cloud_api_url.strip()}
 
     # ------------------------------------------------------------------
     # Phase 7: Analytics & CSV Reporting
@@ -700,10 +723,34 @@ def create_app(config: Optional[LocalAPIConfig] = None) -> FastAPI:
             docs = WorkspaceRAGAssistant.build_session_docs(store)
         return {"indexed_sessions": len(docs)}
 
+    @app.get("/api/v1/assistant/config", dependencies=[Depends(require_token)])
+    def get_assistant_config() -> Dict[str, Any]:
+        with _open_store() as store:
+            saved = bool((store.get_setting("gemini_api_key", "") or "").strip())
+            model = str(store.get_setting("gemini_model", "gemini-2.0-flash"))
+        has_env = bool(os.getenv("GEMINI_API_KEY", "").strip())
+        return {
+            "has_gemini_key": saved or has_env,
+            "source": "local_settings" if saved else ("env" if has_env else "none"),
+            "gemini_model": model,
+        }
+
+    @app.post("/api/v1/assistant/config", dependencies=[Depends(require_token)])
+    def set_assistant_config(payload: AssistantConfigPayload) -> Dict[str, Any]:
+        with _open_store() as store:
+            store.set_setting("gemini_api_key", payload.gemini_api_key.strip())
+            store.set_setting("gemini_model", payload.gemini_model.strip() or "gemini-2.0-flash")
+        return {
+            "saved": True,
+            "has_gemini_key": bool(payload.gemini_api_key.strip()),
+            "gemini_model": payload.gemini_model.strip() or "gemini-2.0-flash",
+        }
+
     @app.post("/api/v1/assistant/ask", dependencies=[Depends(require_token)])
     def assistant_ask(payload: AssistantAskPayload) -> Dict[str, Any]:
         assistant = WorkspaceRAGAssistant()
         with _open_store() as store:
+            model = str(store.get_setting("gemini_model", "gemini-2.0-flash"))
             return assistant.ask(
                 store,
                 payload.query,
@@ -713,6 +760,9 @@ def create_app(config: Optional[LocalAPIConfig] = None) -> FastAPI:
                 top_k=payload.top_k,
                 use_ollama=payload.use_ollama,
                 ollama_model=payload.ollama_model,
+                gemini_model=model,
+                cloud_api_url=payload.cloud_api_url,
+                cloud_access_token=payload.cloud_access_token,
             )
 
     # ------------------------------------------------------------------

@@ -540,6 +540,7 @@ export function AssistantView({ cfg, connected }: { cfg: LocalApiClientConfig; c
   const [useOllama, setUseOllama] = useState(false);
   const [resp, setResp] = useState<{
     mode?: string;
+    engine?: string;
     status?: string;
     answer?: string;
     details?: Array<{
@@ -556,10 +557,16 @@ export function AssistantView({ cfg, connected }: { cfg: LocalApiClientConfig; c
 
   async function ask() {
     if (!query.trim()) return;
+    const defaultCloudUrl =
+      (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_CLOUD_API_URL || "";
     setResp(
       await apiRequest(cfg, "/api/v1/assistant/ask", {
         method: "POST",
-        body: JSON.stringify({ query, use_ollama: useOllama }),
+        body: JSON.stringify({
+          query,
+          use_ollama: useOllama,
+          ...(defaultCloudUrl ? { cloud_api_url: defaultCloudUrl } : {}),
+        }),
       })
     );
   }
@@ -603,6 +610,11 @@ export function AssistantView({ cfg, connected }: { cfg: LocalApiClientConfig; c
       {resp && (
         <div className="fb-card p-5 space-y-4 text-sm">
           <div className="flex gap-2 text-xs">
+            {resp.engine && (
+              <span className="px-2 py-0.5 rounded bg-[#1B1F33] text-white font-medium">
+                {resp.engine.startsWith("hybrid_gemini") ? "Hybrid Gemini AI" : "Local SQL/RAG"}
+              </span>
+            )}
             {resp.mode && (
               <span className="px-2 py-0.5 rounded bg-[var(--accent)] text-white font-medium uppercase">
                 {resp.mode}
@@ -655,7 +667,9 @@ export function AssistantView({ cfg, connected }: { cfg: LocalApiClientConfig; c
 }
 
 export function SyncView({ cfg, connected }: { cfg: LocalApiClientConfig; connected: boolean }) {
-  const [cloudUrl, setCloudUrl] = useState("");
+  const defaultCloudUrl =
+    (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_CLOUD_API_URL || "";
+  const [cloudUrl, setCloudUrl] = useState(defaultCloudUrl);
   const [jwt, setJwt] = useState("");
   const [out, setOut] = useState<Record<string, unknown> | null>(null);
 
@@ -706,19 +720,34 @@ export function SyncView({ cfg, connected }: { cfg: LocalApiClientConfig; connec
             className="rounded-lg border border-[var(--border)] bg-white px-3 py-2 text-sm"
           />
         </div>
-        <button
-          onClick={async () =>
-            setOut(
-              await apiRequest(cfg, "/api/v1/sync/flush", {
-                method: "POST",
-                body: JSON.stringify({ cloud_api_url: cloudUrl, access_token: jwt }),
-              })
-            )
-          }
-          className="fb-btn-accent px-4 py-2 text-sm"
-        >
-          Flush Queue to Cloud
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            onClick={async () =>
+              setOut(
+                await apiRequest(cfg, "/api/v1/cloud/config", {
+                  method: "POST",
+                  body: JSON.stringify({ cloud_api_url: cloudUrl, access_token: jwt }),
+                })
+              )
+            }
+            className="fb-btn-outline px-4 py-2 text-sm"
+          >
+            Save Cloud Connection
+          </button>
+          <button
+            onClick={async () =>
+              setOut(
+                await apiRequest(cfg, "/api/v1/sync/flush", {
+                  method: "POST",
+                  body: JSON.stringify({ cloud_api_url: cloudUrl, access_token: jwt }),
+                })
+              )
+            }
+            className="fb-btn-accent px-4 py-2 text-sm"
+          >
+            Flush Queue to Cloud
+          </button>
+        </div>
       </div>
       {out && (
         <pre className="fb-card p-4 text-xs overflow-x-auto bg-[var(--bg)]">
