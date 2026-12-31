@@ -4,61 +4,71 @@
   <meta charset="UTF-8" />
   <title>FlowBack Tab Companion</title>
   <style>
+    @import url('https://fonts.googleapis.com/css2?family=Poppins:wght@700&display=swap');
+    :root {
+      --bg: #FBF7EF;
+      --surface: #FFFFFF;
+      --border: #EADFCB;
+      --text: #17171A;
+      --muted: #5F5B55;
+      --accent: #4F46E5;
+    }
     body {
-      width: 300px;
+      width: 310px;
       margin: 0;
       padding: 16px;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: #F3EEE3;
-      color: #111111;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
     }
-    .header { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
-    .dot { width: 10px; height: 10px; border-radius: 50%; background: #D9541E; }
-    h1 { font-size: 15px; margin: 0; }
-    label { display: block; font-size: 12px; font-weight: 600; margin-bottom: 4px; }
+    .header { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+    .brand { font-family: "Poppins", sans-serif; font-weight: 700; color: #1B1F33; font-size: 16px; margin: 0; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px; }
+    label { display: block; font-size: 12px; font-weight: 600; margin-bottom: 6px; color: var(--text); }
     input[type="password"] {
       width: 100%;
       box-sizing: border-box;
-      padding: 8px;
-      border: 1px solid #E2DACB;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
       border-radius: 8px;
-      background: #FAF7F1;
-      color: #111111;
+      background: var(--surface);
+      color: var(--text);
       margin-bottom: 10px;
     }
-    .row { display: flex; justify-content: space-between; align-items: center; font-size: 12px; margin-bottom: 12px; }
+    input:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .row { display: flex; justify-content: space-between; align-items: center; font-size: 12px; margin-bottom: 12px; color: var(--muted); }
     .btn {
       width: 100%;
       padding: 8px 10px;
-      border: none;
       border-radius: 8px;
       font-size: 12.5px;
       font-weight: 600;
       cursor: pointer;
       margin-bottom: 8px;
     }
-    .btn-primary { background: #D9541E; color: #F3EEE3; }
-    .btn-dark { background: #111111; color: #F3EEE3; }
-    .status { font-size: 11.5px; color: #5A544B; margin-top: 6px; }
+    .btn-primary { background: var(--accent); color: #FFFFFF; border: none; }
+    .btn-outline { background: var(--surface); color: var(--text); border: 1px solid var(--border); }
+    .status { font-size: 11.5px; color: var(--muted); margin-top: 4px; }
   </style>
 </head>
 <body>
   <div class="header">
-    <img src="icons/icon32.png" alt="FlowBack" width="22" height="22" style="border-radius:6px" />
-    <h1>FlowBack Tab Companion</h1>
+    <img src="icons/icon32.png" alt="FlowBack" width="28" height="28" style="border-radius:8px; border:1px solid var(--border)" />
+    <h1 class="brand">FlowBack</h1>
   </div>
-  <label for="tokenInput">Local API Token (127.0.0.1:8000)</label>
-  <input id="tokenInput" type="password" placeholder="Paste X-FlowBack-Token" />
+  <div class="card">
+    <label for="tokenInput">Local API Token (127.0.0.1:8000)</label>
+    <input id="tokenInput" type="password" placeholder="Paste X-FlowBack-Token" />
 
-  <div class="row">
-    <span>Pause Tab Sync</span>
-    <input id="pauseToggle" type="checkbox" style="accent-color:#D9541E" />
+    <div class="row">
+      <span>Pause Tab Sync</span>
+      <input id="pauseToggle" type="checkbox" style="accent-color:#4F46E5" />
+    </div>
+
+    <button id="saveBtn" class="btn btn-outline">Save Token</button>
+    <button id="syncBtn" class="btn btn-primary">Sync Tabs Now</button>
+    <div id="statusText" class="status">Never captures Incognito / InPrivate tabs.</div>
   </div>
-
-  <button id="saveBtn" class="btn btn-dark">Save Token</button>
-  <button id="syncBtn" class="btn btn-primary">Sync Tabs Now</button>
-  <div id="statusText" class="status">Never captures Incognito / InPrivate tabs.</div>
-
   <script src="popup.js"></script>
 </body>
 </html>

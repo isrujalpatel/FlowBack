@@ -3,7 +3,7 @@
 
 [Setup]
 AppName=FlowBack
-AppVersion=1.0.2
+AppVersion=1.0.3
 AppPublisher=FlowBack
 DefaultDirName={autopf}\FlowBack
 DefaultGroupName=FlowBack

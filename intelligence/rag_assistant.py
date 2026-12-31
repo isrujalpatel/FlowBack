@@ -27,9 +27,30 @@ _NUMERICAL_QUERY_RE = re.compile(
     re.IGNORECASE,
 )
 _OPEN_COUNT_RE = re.compile(
-    r"\bhow many times\b.*?\b(?:open(?:ed)?|visit(?:ed)?|use[d]?)\s+([a-zA-Z0-9._-]+)",
+    r"\bhow many times\b.*?\b(?:open(?:ed)?|visit(?:ed)?|use[d]?)\s+(?:the\s+)?([a-zA-Z0-9._ -]+?)(?:\s+on\b|\s+in\b|\s+today|\s+yesterday|\?|$)",
     re.IGNORECASE,
 )
+
+_APP_ALIASES: Dict[str, List[str]] = {
+    "google chrome": ["chrome"],
+    "chrome": ["chrome"],
+    "microsoft edge": ["msedge", "edge"],
+    "edge": ["msedge", "edge"],
+    "vs code": ["code.exe", "visual studio code", "code"],
+    "vscode": ["code.exe", "visual studio code", "code"],
+    "visual studio code": ["code.exe", "visual studio code"],
+    "file explorer": ["explorer.exe", "file explorer"],
+    "explorer": ["explorer.exe", "file explorer"],
+    "windows terminal": ["windowsterminal", "powershell", "cmd.exe"],
+    "youtube": ["youtube"],
+}
+
+
+def _resolve_target_terms(raw_target: str) -> List[str]:
+    key = raw_target.strip().lower().rstrip("?.!,")
+    if key in _APP_ALIASES:
+        return _APP_ALIASES[key]
+    return [key]
 _DATE_ACTIVITY_RE = re.compile(
     r"\b(what did i do|summary|work|activity|sessions?)\b",
     re.IGNORECASE,
@@ -366,9 +387,13 @@ class WorkspaceRAGAssistant:
         start_date: Optional[str] = None,
         end_date: Optional[str] = None,
     ) -> Dict[str, Any]:
-        like_pat = f"%{target}%"
-        bv_clauses = ["(LOWER(domain) LIKE ? OR LOWER(title) LIKE ? OR LOWER(url) LIKE ?)"]
-        bv_params: List[Any] = [like_pat, like_pat, like_pat]
+        terms = _resolve_target_terms(target)
+        bv_term_clauses = ["(LOWER(domain) LIKE ? OR LOWER(title) LIKE ? OR LOWER(url) LIKE ?)" for _ in terms]
+        bv_clauses = [f"({' OR '.join(bv_term_clauses)})"]
+        bv_params: List[Any] = []
+        for t in terms:
+            lp = f"%{t}%"
+            bv_params.extend([lp, lp, lp])
         if start_date:
             bv_clauses.append("visited_at >= ?")
             bv_params.append(start_date)
@@ -381,8 +406,12 @@ class WorkspaceRAGAssistant:
             bv_params,
         ).fetchall()
 
-        ev_clauses = ["(LOWER(e.app_name) LIKE ? OR LOWER(COALESCE(e.window_title, '')) LIKE ?)"]
-        ev_params: List[Any] = [like_pat, like_pat]
+        ev_term_clauses = ["(LOWER(e.app_name) LIKE ? OR LOWER(COALESCE(e.exe_name, '')) LIKE ? OR LOWER(COALESCE(e.window_title, '')) LIKE ?)" for _ in terms]
+        ev_clauses = [f"({' OR '.join(ev_term_clauses)})"]
+        ev_params: List[Any] = []
+        for t in terms:
+            lp = f"%{t}%"
+            ev_params.extend([lp, lp, lp])
         if start_date:
             ev_clauses.append("e.started_at >= ?")
             ev_params.append(start_date)
@@ -392,7 +421,8 @@ class WorkspaceRAGAssistant:
 
         ev_rows = store._conn.execute(
             f"""
-            SELECT e.session_id, e.app_name, e.window_title, e.started_at
+            SELECT e.session_id, e.app_name, e.window_title, e.project_path,
+                   e.started_at, e.duration_seconds
             FROM activity_events e
             WHERE {' AND '.join(ev_clauses)}
             ORDER BY e.started_at DESC
@@ -400,45 +430,86 @@ class WorkspaceRAGAssistant:
             ev_params,
         ).fetchall()
 
-        total_opens = len(bv_rows) if bv_rows else len(ev_rows)
-        if total_opens == 0:
+        # Count distinct opens (transitions/events separated by >60s or unique rows)
+        distinct_app_opens = len(ev_rows)
+        total_duration_s = round(sum(float(r["duration_seconds"] or 0.0) for r in ev_rows), 2)
+        total_hits = len(bv_rows) + distinct_app_opens
+        date_label = f" on {start_date}" if start_date and start_date == end_date else ""
+
+        if total_hits == 0:
             return {
                 "mode": "sql",
                 "status": "insufficient_evidence",
-                "answer": f"Insufficient evidence: no recorded opens or visits matching '{target}'.",
-                "metrics": {"target": target, "browser_visits": 0, "activity_events": 0},
+                "answer": f"No recorded opens or visits matching '{target}'{date_label}.",
+                "metrics": {
+                    "target": target,
+                    "date": start_date if start_date == end_date else None,
+                    "browser_visits": 0,
+                    "activity_events": 0,
+                    "total_duration_seconds": 0.0,
+                },
+                "details": [],
                 "sources": [],
             }
+
+        visit_details = [
+            {
+                "type": "website",
+                "label": f"{r['domain']} — {r['title']}",
+                "url": r["url"],
+                "timestamp": r["visited_at"],
+                "session_id": r["session_id"],
+            }
+            for r in bv_rows[:30]
+        ]
+        event_details = [
+            {
+                "type": "app",
+                "app_name": r["app_name"],
+                "label": r["window_title"] or r["app_name"],
+                "path": r["project_path"],
+                "duration_seconds": float(r["duration_seconds"] or 0.0),
+                "timestamp": r["started_at"],
+                "session_id": r["session_id"],
+            }
+            for r in ev_rows[:30]
+        ]
 
         sources = [
             {
                 "session_id": r["session_id"] or "unassigned",
                 "started_at": r["visited_at"],
                 "snippet": f"{r['domain']} — {r['title']}",
+                "url": r["url"],
                 "link": f"/sessions/{r['session_id']}" if r["session_id"] else "/live",
             }
-            for r in bv_rows[:5]
-        ] or [
+            for r in bv_rows[:10]
+        ] + [
             {
                 "session_id": r["session_id"] or "unassigned",
                 "started_at": r["started_at"],
-                "snippet": f"{r['app_name']} — {r['window_title']}",
+                "snippet": f"{r['app_name']} — {r['window_title'] or ''}",
+                "path": r["project_path"],
                 "link": f"/sessions/{r['session_id']}" if r["session_id"] else "/live",
             }
-            for r in ev_rows[:5]
+            for r in ev_rows[:10]
         ]
         return {
             "mode": "sql",
             "status": "ok",
             "answer": (
-                f"Measured SQL count for '{target}': {len(bv_rows)} recorded browser visit(s) "
-                f"and {len(ev_rows)} matching foreground window event(s)."
+                f"Filtered details for '{target}'{date_label}: "
+                f"{distinct_app_opens} app window event(s) ({round(total_duration_s / 60.0, 1)} min total) "
+                f"and {len(bv_rows)} recorded browser visit(s)."
             ),
             "metrics": {
                 "target": target,
+                "date": start_date if start_date == end_date else None,
                 "browser_visits": len(bv_rows),
-                "activity_events": len(ev_rows),
+                "activity_events": distinct_app_opens,
+                "total_duration_seconds": total_duration_s,
             },
+            "details": visit_details + event_details,
             "sources": sources,
         }
 

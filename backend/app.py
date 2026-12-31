@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import secrets
+import subprocess
 import sys
+import webbrowser
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response, status
@@ -89,6 +94,11 @@ class AgentPausePayload(BaseModel):
 class AgentPreferencesPayload(BaseModel):
     capture_interval_seconds: float = Field(default=2.0, ge=0.5, le=60.0)
     excluded_apps: List[str] = Field(default_factory=list)
+
+
+class OpenResourcePayload(BaseModel):
+    resource_type: str = Field(pattern="^(url|path)$")
+    target: str
 
 
 def _build_synthetic_demo_overview() -> Dict[str, Any]:
@@ -498,6 +508,170 @@ def create_app(config: Optional[LocalAPIConfig] = None) -> FastAPI:
                 gaming_warning_hours=gaming_warning_hours,
                 daily_app_warning_hours=daily_app_warning_hours,
             )
+
+    @app.get("/api/v1/ml/daily-analysis", dependencies=[Depends(require_token)])
+    def ml_daily_analysis(
+        date: Optional[str] = Query(default=None, description="YYYY-MM-DD (defaults to today UTC)"),
+    ) -> Dict[str, Any]:
+        target_date = date or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        is_today = target_date == datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        start_iso = f"{target_date}T00:00:00"
+        end_iso = f"{target_date}T23:59:59.999999+00:00"
+
+        with _open_store() as store:
+            ev_rows = store._conn.execute(
+                """
+                SELECT e.app_name, e.window_title, e.project_path, e.started_at,
+                       e.duration_seconds, e.is_active,
+                       COALESCE(a.category, 'other') AS category
+                FROM activity_events e
+                LEFT JOIN apps a ON e.app_id = a.id
+                WHERE e.started_at >= ? AND e.started_at <= ?
+                ORDER BY e.started_at ASC
+                """,
+                (start_iso, end_iso),
+            ).fetchall()
+            visit_rows = store._conn.execute(
+                """
+                SELECT domain, title, url, visited_at
+                FROM browser_visits
+                WHERE visited_at >= ? AND visited_at <= ?
+                ORDER BY visited_at DESC
+                """,
+                (start_iso, end_iso),
+            ).fetchall()
+
+        total_sec = 0.0
+        active_sec = 0.0
+        idle_sec = 0.0
+        cat_map: Dict[str, float] = {}
+        app_map: Dict[str, Dict[str, Any]] = {}
+        hourly: List[float] = [0.0] * 24
+        timeline: List[Dict[str, Any]] = []
+
+        for r in ev_rows:
+            dur = float(r["duration_seconds"] or 0.0)
+            cat = str(r["category"] or "other").lower()
+            total_sec += dur
+            if r["is_active"]:
+                active_sec += dur
+            else:
+                idle_sec += dur
+            cat_map[cat] = cat_map.get(cat, 0.0) + dur
+
+            a_entry = app_map.setdefault(
+                r["app_name"],
+                {"app_name": r["app_name"], "category": cat, "total_seconds": 0.0, "opens": 0},
+            )
+            a_entry["total_seconds"] += dur
+            a_entry["opens"] += 1
+
+            try:
+                hr = datetime.fromisoformat(str(r["started_at"]).replace("Z", "+00:00")).hour
+                hourly[hr] += dur
+            except Exception:
+                pass
+
+            timeline.append(
+                {
+                    "app_name": r["app_name"],
+                    "category": cat,
+                    "title": r["window_title"] or "",
+                    "path": r["project_path"],
+                    "started_at": r["started_at"],
+                    "duration_seconds": round(dur, 1),
+                }
+            )
+
+        denom = total_sec if total_sec > 0 else 1.0
+        categories = [
+            {
+                "category": k,
+                "seconds": round(v, 2),
+                "hours": round(v / 3600.0, 2),
+                "pct": round(v / denom * 100.0, 1),
+            }
+            for k, v in sorted(cat_map.items(), key=lambda x: x[1], reverse=True)
+        ]
+        top_apps = sorted(
+            [
+                {**v, "total_seconds": round(v["total_seconds"], 2), "hours": round(v["total_seconds"] / 3600.0, 2)}
+                for v in app_map.values()
+            ],
+            key=lambda x: x["total_seconds"],
+            reverse=True,
+        )
+
+        suggestions: List[Dict[str, str]] = []
+        gaming_hrs = cat_map.get("gaming", 0.0) / 3600.0
+        if gaming_hrs >= 6.0:
+            suggestions.append(
+                {
+                    "severity": "high",
+                    "message": f"You gamed for {round(gaming_hrs, 1)} hours on {target_date}. Slow down your gaming and balance with breaks or focus time.",
+                }
+            )
+        elif gaming_hrs >= 4.0:
+            suggestions.append(
+                {
+                    "severity": "warning",
+                    "message": f"Gaming time reached {round(gaming_hrs, 1)} hours on {target_date}. Consider setting a daily limit.",
+                }
+            )
+        total_hrs = active_sec / 3600.0
+        if total_hrs >= 8.0:
+            suggestions.append(
+                {
+                    "severity": "warning",
+                    "message": f"High screen time ({round(total_hrs, 1)}h active). Take regular eye breaks and step away from the PC.",
+                }
+            )
+        if not suggestions and total_sec > 0:
+            suggestions.append(
+                {
+                    "severity": "ok",
+                    "message": "Your screen time looks balanced for this day. Keep taking short breaks every hour.",
+                }
+            )
+
+        return {
+            "date": target_date,
+            "is_today_till_now": is_today,
+            "total_seconds": round(total_sec, 2),
+            "active_seconds": round(active_sec, 2),
+            "idle_seconds": round(idle_sec, 2),
+            "distinct_apps": len(app_map),
+            "website_visits": len(visit_rows),
+            "categories": categories,
+            "top_apps": top_apps,
+            "hourly_seconds": [round(x, 1) for x in hourly],
+            "timeline": timeline[-60:],
+            "recent_websites": [dict(v) for v in visit_rows[:30]],
+            "suggestions": suggestions,
+        }
+
+    @app.post("/api/v1/open-resource", dependencies=[Depends(require_token)])
+    def open_resource(payload: OpenResourcePayload) -> Dict[str, Any]:
+        target = payload.target.strip()
+        if payload.resource_type == "url":
+            if not _is_safe_http_url(target):
+                raise HTTPException(status_code=400, detail="Only http:// and https:// URLs are allowed.")
+            webbrowser.open_new_tab(target)
+            return {"opened": True, "resource_type": "url", "target": target}
+
+        p = Path(target)
+        blocked_exts = {".exe", ".bat", ".cmd", ".ps1", ".vbs", ".msi", ".scr"}
+        if p.suffix.lower() in blocked_exts:
+            raise HTTPException(status_code=400, detail="Refusing to directly launch executable/script files.")
+        if not p.exists():
+            raise HTTPException(status_code=404, detail="Path does not exist on disk.")
+        if sys.platform == "win32":
+            os.startfile(str(p))  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(p)], shell=False)
+        else:
+            subprocess.Popen(["xdg-open", str(p)], shell=False)
+        return {"opened": True, "resource_type": "path", "target": str(p)}
 
     @app.post("/api/v1/ml/train", dependencies=[Depends(require_token)])
     def ml_train() -> Dict[str, Any]:

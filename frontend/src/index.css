@@ -1,3 +1,74 @@
+@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@700&display=swap');
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+:root {
+  --bg: #FBF7EF;       /* cream page background */
+  --surface: #FFFFFF;  /* white cards, sidebar */
+  --border: #EADFCB;   /* dividers */
+  --text: #17171A;     /* main text */
+  --muted: #5F5B55;    /* secondary text */
+  --accent: #4F46E5;   /* buttons, links, active tab */
+
+  /* activity colors, for icons and timeline only */
+  --browser: #2563EB;
+  --folder: #D97706;
+  --code: #7C3AED;
+  --chat: #0F9F7A;
+  --other: #8A8580;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  margin: 0;
+}
+
+.brand {
+  font-family: "Poppins", sans-serif;
+  font-weight: 700;
+  color: #1B1F33;
+}
+
+.fb-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.fb-btn-accent {
+  background: var(--accent);
+  color: #FFFFFF;
+  border-radius: 8px;
+  font-weight: 600;
+  transition: opacity 0.15s ease;
+}
+.fb-btn-accent:hover {
+  opacity: 0.92;
+}
+
+.fb-btn-outline {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-weight: 500;
+}
+.fb-btn-outline:hover {
+  background: var(--bg);
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

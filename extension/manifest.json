@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "FlowBack Workspace Tab Companion",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Privacy-first companion for FlowBack: syncs non-incognito tab URLs to your local FlowBack agent on 127.0.0.1.",
   "icons": {
     "16": "icons/icon16.png",

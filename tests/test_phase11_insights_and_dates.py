@@ -140,6 +140,81 @@ class TestInsightsDateQueriesAndSiteCounts(unittest.TestCase):
         )
         self.assertEqual(r_empty.json()["status"], "insufficient_evidence")
 
+    def test_daily_analysis_chrome_alias_and_safe_open_resource(self) -> None:
+        with SQLiteActivityStore(self.db_path) as store:
+            sid = store.start_session("win-1", "2025-12-30T10:00:00+00:00", primary_project="Research")
+            chrome_id = store.upsert_app("chrome.exe", "Google Chrome", "browser", False)
+            game_id = store.upsert_app("valorant.exe", "VALORANT", "gaming", False)
+            store.record_activity_event(
+                session_id=sid,
+                app_id=chrome_id,
+                app_name="chrome.exe",
+                exe_name="chrome.exe",
+                window_title="Docs - Google Chrome",
+                project_path="Research",
+                started_at="2025-12-30T10:00:00+00:00",
+                ended_at="2025-12-30T10:30:00+00:00",
+                duration_seconds=1800.0,
+                idle_seconds=0.0,
+                is_active=True,
+                is_measured=True,
+                platform="win32",
+                source_mode="windows_pywin32",
+            )
+            store.record_activity_event(
+                session_id=sid,
+                app_id=game_id,
+                app_name="valorant.exe",
+                exe_name="valorant.exe",
+                window_title="VALORANT",
+                project_path=None,
+                started_at="2025-12-30T14:00:00+00:00",
+                ended_at="2025-12-30T21:00:00+00:00",
+                duration_seconds=25200.0,  # 7h gaming
+                idle_seconds=0.0,
+                is_active=True,
+                is_measured=True,
+                platform="win32",
+                source_mode="windows_pywin32",
+            )
+
+        r_daily = self.client.get("/api/v1/ml/daily-analysis?date=2025-12-30", headers=self.headers)
+        self.assertEqual(r_daily.status_code, 200)
+        d_body = r_daily.json()
+        self.assertEqual(d_body["distinct_apps"], 2)
+        self.assertEqual(len(d_body["hourly_seconds"]), 24)
+        self.assertEqual(d_body["suggestions"][0]["severity"], "high")
+        self.assertIn("gaming", d_body["suggestions"][0]["message"].lower())
+
+        r_chrome = self.client.post(
+            "/api/v1/assistant/ask",
+            headers=self.headers,
+            json={"query": "On 30 December 2025 how many times I opened Google Chrome?"},
+        )
+        self.assertEqual(r_chrome.status_code, 200)
+        c_body = r_chrome.json()
+        self.assertEqual(c_body["status"], "ok")
+        self.assertEqual(c_body["metrics"]["activity_events"], 1)
+        self.assertEqual(len(c_body["details"]), 1)
+
+        # Safe opener must block javascript: URLs and .exe scripts
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/open-resource",
+                headers=self.headers,
+                json={"resource_type": "url", "target": "javascript:alert(1)"},
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/open-resource",
+                headers=self.headers,
+                json={"resource_type": "path", "target": r"C:\Windows\System32\cmd.exe"},
+            ).status_code,
+            400,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
