@@ -33,6 +33,26 @@ import {
   type TransitionRow,
 } from "./components/SecondaryPages";
 
+const APP_VERSION = "1.0.1";
+
+function isNewerVersion(remoteTag: string, current: string): boolean {
+  const clean = (v: string) =>
+    v
+      .trim()
+      .replace(/^v/i, "")
+      .split(".")
+      .map((n) => parseInt(n, 10) || 0);
+  const a = clean(remoteTag);
+  const b = clean(current);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const av = a[i] ?? 0;
+    const bv = b[i] ?? 0;
+    if (av > bv) return true;
+    if (av < bv) return false;
+  }
+  return false;
+}
+
 type PageId =
   | "overview"
   | "live"
@@ -109,6 +129,7 @@ export default function App() {
   const [sessions, setSessions] = useState<SessionRow[]>([]);
   const [transitions, setTransitions] = useState<TransitionRow[]>([]);
   const [apiError, setApiError] = useState<string>("");
+  const [updateInfo, setUpdateInfo] = useState<{ version: string; url: string } | null>(null);
 
   const cfg: LocalApiClientConfig = { baseUrl: "http://127.0.0.1:8000", token };
 
@@ -146,6 +167,35 @@ export default function App() {
       active = false;
     };
   }, [loadAllForToken]);
+
+  // Silently check GitHub Releases on startup (fails quietly when offline)
+  useEffect(() => {
+    let active = true;
+    fetch("https://api.github.com/repos/isrujalpatel/FlowBack/releases/latest")
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          data: {
+            tag_name?: string;
+            html_url?: string;
+            assets?: Array<{ name?: string; browser_download_url?: string }>;
+          } | null
+        ) => {
+          if (!active || !data?.tag_name) return;
+          if (isNewerVersion(data.tag_name, APP_VERSION)) {
+            const exeAsset = data.assets?.find((a) => a.name === "FlowBackSetup.exe");
+            setUpdateInfo({
+              version: data.tag_name,
+              url: exeAsset?.browser_download_url || data.html_url || "",
+            });
+          }
+        }
+      )
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Fetch page-specific data on navigation when connected
   useEffect(() => {
@@ -264,6 +314,32 @@ export default function App() {
 
       {/* Cream Main Canvas */}
       <main className="flex-1 p-8 overflow-y-auto">
+        {updateInfo && (
+          <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#D9541E] bg-[#111111] text-[#F3EEE3] px-4 py-3 text-sm">
+            <span>
+              <strong>New FlowBack Update Available ({updateInfo.version})</strong> — Running v{APP_VERSION}.
+            </span>
+            <div className="flex items-center gap-2">
+              {updateInfo.url && (
+                <a
+                  href={updateInfo.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="rounded-lg bg-[#D9541E] px-3 py-1.5 text-xs font-semibold text-[#F3EEE3]"
+                >
+                  Download Update
+                </a>
+              )}
+              <button
+                onClick={() => setUpdateInfo(null)}
+                className="rounded-lg border border-white/25 px-2.5 py-1.5 text-xs text-[#F3EEE3]/80"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
+
         {connected && agentStatus && !agentStatus.consent_given && (
           <div className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#D9541E] bg-[#FAF7F1] p-4">
             <div className="text-sm">
